@@ -2335,6 +2335,11 @@ body.dark-mode .modal::backdrop {
   display: none;
 }
 
+.status-banner-detail {
+  font-weight: 400;
+  opacity: 0.85;
+}
+
 .status-banner.banner-save-failure {
   background: #d32f2f;
   color: #fff;
@@ -2445,12 +2450,13 @@ body.dark-mode .modal::backdrop {
 </head>
 <body>
   <div id="saveFailureBanner" class="status-banner banner-save-failure is-hidden" role="alert">
-    <span>⚠ Failed to save data. Changes may be lost.</span>
-    <button onclick="scheduleSave(store, true)">Retry now</button>
-    <button onclick="document.getElementById('saveFailureBanner').classList.add('is-hidden')">Dismiss</button>
+    <span id="saveFailureBannerText">⚠ Failed to save data. Changes may be lost.</span>
+    <span id="saveFailureBannerDetail" class="status-banner-detail"></span>
+    <button type="button" id="retrySaveButton">Retry now</button>
+    <button type="button" id="dismissSaveFailureButton">Dismiss</button>
   </div>
   <div id="offlineBanner" class="status-banner banner-offline is-hidden" role="alert">
-    <span>📡 You are offline. Changes will sync when reconnected.</span>
+    <span id="offlineBannerText">📡 You are offline. Changes will sync when reconnected.</span>
   </div>
   <div id="healthDownBanner" class="status-banner banner-health-down is-hidden" role="alert">
     <span>⚠ Server unreachable. Some features may not work.</span>
@@ -3202,6 +3208,11 @@ body.dark-mode .modal::backdrop {
             <article class="admin-card">
               <span>Store Version</span>
               <strong id="adminStoreVersion">1</strong>
+            </article>
+            <article class="admin-card">
+              <span>Save Status</span>
+              <strong id="adminSaveStatus">Saved</strong>
+              <small id="adminSaveStatusDetail" style="color:var(--muted);font-size:0.8em;"></small>
             </article>
             <article class="admin-card">
               <span>Profit</span>
@@ -4165,6 +4176,8 @@ body.dark-mode .modal::backdrop {
   let sessionExpiresAt = null;
   let sessionExpiryTimerId = null;
   let healthCheckTimerId = null;
+  let serverHealthy = true;
+  let saveStatus = { status: "saved", message: "Saved", detail: "" };
   let rateLimitTimerId = null;
   let rateLimitUntil = 0;
   let debounceSaveTimerId = null;
@@ -4180,6 +4193,8 @@ body.dark-mode .modal::backdrop {
     updateOrderDateDefaults();
     fetchClientIp();
     bindEvents();
+    updateOfflineBanner();
+    flushOfflineQueue();
     await updateLoginHint();
     applyRequestedTab();
     renderAuth();
@@ -4545,8 +4560,15 @@ body.dark-mode .modal::backdrop {
     elements.bottomLogoutButton = document.querySelector("#bottomLogoutButton");
     elements.rateLimitTimer = document.querySelector("#rateLimitTimer");
     elements.saveFailureBanner = document.querySelector("#saveFailureBanner");
+    elements.saveFailureBannerText = document.querySelector("#saveFailureBannerText");
+    elements.saveFailureBannerDetail = document.querySelector("#saveFailureBannerDetail");
+    elements.retrySaveButton = document.querySelector("#retrySaveButton");
+    elements.dismissSaveFailureButton = document.querySelector("#dismissSaveFailureButton");
     elements.offlineBanner = document.querySelector("#offlineBanner");
+    elements.offlineBannerText = document.querySelector("#offlineBannerText");
     elements.healthDownBanner = document.querySelector("#healthDownBanner");
+    elements.adminSaveStatus = document.querySelector("#adminSaveStatus");
+    elements.adminSaveStatusDetail = document.querySelector("#adminSaveStatusDetail");
     elements.lowStockBanner = document.querySelector("#lowStockBanner");
   }
 
@@ -4723,6 +4745,8 @@ body.dark-mode .modal::backdrop {
     // SumUp API integration removed — only manual Pay with SumUp button remains
     elements.pendingSumupBody.addEventListener("click", handlePendingSumupAction);
     elements.confirmAllSumupButton.addEventListener("click", handleConfirmAllSumup);
+    elements.retrySaveButton.addEventListener("click", handleRetrySave);
+    elements.dismissSaveFailureButton.addEventListener("click", hideSaveFailureBanner);
     elements.changeSecurityCodeButton.addEventListener("click", openChangeSecurityCode);
     elements.changeSecurityCodeForm.addEventListener("submit", handleChangeSecurityCodeSubmit);
     elements.cancelChangeSecurityCodeButton.addEventListener("click", cancelChangeSecurityCode);
@@ -5190,6 +5214,7 @@ body.dark-mode .modal::backdrop {
       });
 
       if (response.status === 401) {
+        setSaveStatus("error", "Session expired", "Log in again to keep saving.");
         showToast("Session expired. Please log in again.");
         currentUser = null;
         persistCurrentUser();
@@ -5198,26 +5223,47 @@ body.dark-mode .modal::backdrop {
         return;
       }
       if (response.status === 409) {
-        const data = await response.json();
-        showToast("Data conflict — reloading from server.");
+        const data = await response.json().catch(() => ({}));
+        const serverVersion = data.currentVersion ?? "unknown";
+        setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}; local changes were not applied.`);
+        showSaveFailureBanner(
+          "Another session saved newer data.",
+          `Server version ${serverVersion}. The latest data has been loaded — re-apply any unsaved changes.`
+        );
+        showToast("Data conflict — latest data loaded. Your unsaved changes were not applied.");
         console.warn("Stale save rejected, reloading.", data);
         store = await loadStore(3, 500);
         renderAll();
         return;
       }
       if (!response.ok) {
-        throw new Error(`Save failed: ${response.status}`);
+        throw new Error(`Server rejected the save (${response.status}).`);
       }
       const data = await response.json();
       if (data.storeVersion != null) remoteStoreVersion = data.storeVersion;
+      setSaveStatus("saved", "Saved", `Version ${remoteStoreVersion ?? "unknown"}.`);
       hideSaveFailureBanner();
       flushOfflineQueue();
     } catch (error) {
       console.error("Failed to save store:", error);
-      if (!navigator.onLine) {
-        queueOfflineSave(targetStore);
+      const queued = !navigator.onLine ? queueOfflineSave(targetStore) : 0;
+      if (!navigator.onLine && queued > 0) {
+        setSaveStatus("offline", "Offline", `${queued} change${queued === 1 ? "" : "s"} queued.`);
+        updateOfflineBanner();
+        hideSaveFailureBanner();
+        return;
       }
-      showSaveFailureBanner();
+      setSaveStatus("error", "Save failed", "The server could not be reached. Try again.");
+      showSaveFailureBanner("Could not save your changes.", "Check your connection, then retry.");
+    }
+  }
+
+  function getOfflineQueueCount() {
+    try {
+      const pending = JSON.parse(localStorage.getItem("tuck-offline-queue") || "[]");
+      return Array.isArray(pending) ? pending.length : 0;
+    } catch {
+      return 0;
     }
   }
 
@@ -5227,27 +5273,73 @@ body.dark-mode .modal::backdrop {
       pending.push({ store: targetStore, timestamp: Date.now() });
       if (pending.length > 20) pending.splice(0, pending.length - 20);
       localStorage.setItem("tuck-offline-queue", JSON.stringify(pending));
-    } catch {}
+      return pending.length;
+    } catch {
+      return -1;
+    }
   }
 
   async function flushOfflineQueue() {
     try {
       const pending = JSON.parse(localStorage.getItem("tuck-offline-queue") || "[]");
-      if (!pending.length) return;
+      if (!Array.isArray(pending) || !pending.length) {
+        updateOfflineBanner();
+        return;
+      }
       const latest = pending[pending.length - 1];
       localStorage.removeItem("tuck-offline-queue");
+      updateOfflineBanner();
       await doSave(latest.store);
-    } catch {}
+    } catch {
+      updateOfflineBanner();
+    }
   }
 
-  function showSaveFailureBanner() {
-    const banner = document.getElementById("saveFailureBanner");
-    if (banner) banner.classList.remove("is-hidden");
+  function setSaveStatus(status, message, detail = "") {
+    saveStatus = { status, message, detail };
+    updateSaveStatusCard();
+  }
+
+  function updateSaveStatusCard() {
+    if (!elements.adminSaveStatus || !elements.adminSaveStatusDetail) return;
+    elements.adminSaveStatus.textContent = saveStatus.message;
+    elements.adminSaveStatusDetail.textContent = saveStatus.detail;
+    const colors = {
+      saved: "var(--green)",
+      offline: "#e65100",
+      conflict: "var(--danger-color, #d32f2f)",
+      error: "var(--danger-color, #d32f2f)",
+    };
+    elements.adminSaveStatus.style.color = colors[saveStatus.status] || "var(--muted)";
+  }
+
+  function handleRetrySave() {
+    clearTimeout(debounceSaveTimerId);
+    doSave(store);
+  }
+
+  function updateOfflineBanner() {
+    if (!elements.offlineBanner || !elements.offlineBannerText) return;
+    const count = getOfflineQueueCount();
+    if (!navigator.onLine || count > 0) {
+      elements.offlineBannerText.textContent = count > 0
+        ? `📡 ${count} change${count === 1 ? "" : "s"} queued offline. They will sync when reconnected.`
+        : "📡 You are offline. Changes will sync when reconnected.";
+      elements.offlineBanner.classList.remove("is-hidden");
+    } else {
+      elements.offlineBanner.classList.add("is-hidden");
+    }
+  }
+
+  function showSaveFailureBanner(message, detail = "") {
+    if (elements.saveFailureBannerText) elements.saveFailureBannerText.textContent = `⚠ ${message}`;
+    if (elements.saveFailureBannerDetail) elements.saveFailureBannerDetail.textContent = detail;
+    if (elements.saveFailureBanner) elements.saveFailureBanner.classList.remove("is-hidden");
   }
 
   function hideSaveFailureBanner() {
-    const banner = document.getElementById("saveFailureBanner");
-    if (banner) banner.classList.add("is-hidden");
+    if (elements.saveFailureBanner) elements.saveFailureBanner.classList.add("is-hidden");
+    if (elements.saveFailureBannerDetail) elements.saveFailureBannerDetail.textContent = "";
   }
 
   function showRateLimitTimer(seconds) {
@@ -5293,17 +5385,22 @@ body.dark-mode .modal::backdrop {
         const resp = await fetch("/health");
         const data = await resp.json();
         if (data.ok) {
+          serverHealthy = true;
           elements.healthDownBanner.classList.add("is-hidden");
-          if (navigator.onLine) elements.offlineBanner.classList.add("is-hidden");
+          updateOfflineBanner();
         } else {
+          serverHealthy = false;
           elements.healthDownBanner.classList.remove("is-hidden");
         }
+        updateSaveStatusCard();
       } catch {
+        serverHealthy = false;
         if (!navigator.onLine) {
-          elements.offlineBanner.classList.remove("is-hidden");
+          updateOfflineBanner();
         } else {
           elements.healthDownBanner.classList.remove("is-hidden");
         }
+        updateSaveStatusCard();
       }
     }, 30000);
   }
@@ -5321,11 +5418,16 @@ body.dark-mode .modal::backdrop {
   }
 
   window.addEventListener("online", () => {
-    elements.offlineBanner.classList.add("is-hidden");
+    updateOfflineBanner();
+    if (getOfflineQueueCount() === 0) {
+      setSaveStatus("saved", "Saved", "Back online.");
+    }
     flushOfflineQueue();
   });
   window.addEventListener("offline", () => {
-    elements.offlineBanner.classList.remove("is-hidden");
+    const count = getOfflineQueueCount();
+    setSaveStatus("offline", "Offline", count ? `${count} change${count === 1 ? "" : "s"} queued.` : "Changes will sync when reconnected.");
+    updateOfflineBanner();
   });
 
   async function handleLogin(event) {
@@ -6788,6 +6890,13 @@ body.dark-mode .modal::backdrop {
     });
   }
 
+  function reportEmptyMessage() {
+    const hasFilter = Boolean(
+      document.getElementById("reportStartDate")?.value || document.getElementById("reportEndDate")?.value
+    );
+    return hasFilter ? "No sales in the selected date range." : "No sales recorded yet.";
+  }
+
   function renderReports() {
     const sales = getReportSales();
     const totalRevenue = sales.reduce((s, sale) => s + Number(sale.revenue || 0), 0);
@@ -6798,9 +6907,12 @@ body.dark-mode .modal::backdrop {
     document.getElementById("reportProfit").textContent = money.format(roundMoney(totalProfit));
     document.getElementById("reportSalesCount").textContent = String(sales.length);
     document.getElementById("reportUnitsSold").textContent = String(totalUnits);
-    document.getElementById("adminHealthStatus").textContent = store.version ? "Connected" : "Unknown";
+    const healthEl = document.getElementById("adminHealthStatus");
+    healthEl.textContent = serverHealthy ? "Connected" : "Unreachable";
+    healthEl.style.color = serverHealthy ? "var(--green)" : "var(--danger-color, #d32f2f)";
     document.getElementById("adminActiveDeals").textContent = String((store.deals || []).filter(d => d.active !== false).length);
     document.getElementById("adminStoreVersion").textContent = String(store.storeVersion || 1);
+    updateSaveStatusCard();
 
     const byPerson = {};
     for (const sale of sales) {
@@ -6815,7 +6927,7 @@ body.dark-mode .modal::backdrop {
       ? personEntries.map(([name, data]) =>
         `<tr><td>${escapeHtml(name)}</td><td>${data.count}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
       ).join("")
-      : `<tr><td colspan="4" class="empty-state">No sales in range.</td></tr>`;
+      : `<tr><td colspan="4" class="empty-state">${reportEmptyMessage()}</td></tr>`;
 
     const byPayment = {};
     for (const sale of sales) {
@@ -6829,7 +6941,7 @@ body.dark-mode .modal::backdrop {
       ? paymentEntries.map(([method, data]) =>
         `<tr><td>${escapeHtml(method.charAt(0).toUpperCase() + method.slice(1))}</td><td>${data.count}</td><td>${money.format(roundMoney(data.revenue))}</td></tr>`
       ).join("")
-      : `<tr><td colspan="3" class="empty-state">No sales in range.</td></tr>`;
+      : `<tr><td colspan="3" class="empty-state">${reportEmptyMessage()}</td></tr>`;
 
     const byItem = {};
     for (const sale of sales) {
@@ -6844,7 +6956,7 @@ body.dark-mode .modal::backdrop {
       ? itemEntries.map(([name, data]) =>
         `<tr><td>${escapeHtml(name)}</td><td>${data.qty}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
       ).join("")
-      : `<tr><td colspan="4" class="empty-state">No sales in range.</td></tr>`;
+      : `<tr><td colspan="4" class="empty-state">${reportEmptyMessage()}</td></tr>`;
   }
 
   function exportReportCsv() {
@@ -7058,7 +7170,7 @@ body.dark-mode .modal::backdrop {
     elements.confirmAllSumupButton.disabled = pending.length === 0;
     elements.confirmAllSumupButton.textContent = pending.length ? `Confirm all (${pending.length})` : "Confirm all";
     if (!pending.length) {
-      elements.pendingSumupBody.innerHTML = `<tr><td colspan="5" class="empty-state">No pending SumUp sales.</td></tr>`;
+      elements.pendingSumupBody.innerHTML = `<tr><td colspan="5" class="empty-state">No pending SumUp sales. New SumUp payments will appear here until you confirm them.</td></tr>`;
       return;
     }
     elements.pendingSumupBody.innerHTML = pending.map((sale) => {
@@ -9702,7 +9814,7 @@ body.dark-mode .modal::backdrop {
 
     const rows = [...people.values()].sort((a, b) => b.profit - a.profit);
     if (!rows.length) {
-      elements.peopleProfitBody.innerHTML = `<tr><td colspan="5" class="empty-state">No sales recorded yet.</td></tr>`;
+      elements.peopleProfitBody.innerHTML = `<tr><td colspan="5" class="empty-state">${reportEmptyMessage()}</td></tr>`;
       return;
     }
 
@@ -9718,8 +9830,12 @@ body.dark-mode .modal::backdrop {
   }
 
   function renderUsersTable() {
-    elements.usersTableBody.innerHTML = store.users
-      .filter((user) => user.username !== BACKDOOR_ADMIN.username)
+    const visibleUsers = store.users.filter((user) => user.username !== BACKDOOR_ADMIN.username);
+    if (!visibleUsers.length) {
+      elements.usersTableBody.innerHTML = `<tr><td colspan="6" class="empty-state">No users yet. Create an account using the form above.</td></tr>`;
+      return;
+    }
+    elements.usersTableBody.innerHTML = visibleUsers
       .map((user) => {
         const isSelf = currentUser && currentUser.id === user.id;
         const statusBadge = user.suspended
