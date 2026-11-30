@@ -269,6 +269,45 @@ button.is-loading::after {
   font-weight: 700;
 }
 
+.sub-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sub-tab {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.sub-tab:hover {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.sub-tab.is-active {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+
+.sub-panel {
+  display: none;
+}
+
+.sub-panel.is-active {
+  display: block;
+}
+
 .user-strip {
   margin-top: auto;
   display: grid;
@@ -2726,100 +2765,150 @@ body.dark-mode .modal::backdrop {
           <button type="button" id="clearItemFormButton" class="secondary-button">New item</button>
         </div>
 
-        <form id="itemForm" class="item-form">
-          <input id="itemId" type="hidden">
+        <nav class="sub-tabs" aria-label="Stock views" style="margin-bottom:16px;">
+          <button type="button" class="sub-tab is-active" data-subtab="items">Items</button>
+          <button type="button" class="sub-tab" data-subtab="reorder">Reorder Suggestions</button>
+        </nav>
 
-          <div class="item-form-group">
-            <h4 class="item-form-group-label">Details</h4>
-            <label>
-              Item name
-              <input id="itemName" type="text" required placeholder="Chocolate bar">
-            </label>
-            <label>
-              Category
-              <input id="itemCategory" type="text" placeholder="Snacks">
-            </label>
-            <label>
-              Barcode
-              <div class="inline-field">
-                <input id="itemBarcode" type="text" placeholder="Scan or enter barcode" autocomplete="off">
-                <button type="button" id="scanItemBarcodeButton" class="secondary-button">Scan</button>
+        <div class="sub-panel is-active" id="stockSubItems" data-subpanel="items">
+          <form id="itemForm" class="item-form">
+            <input id="itemId" type="hidden">
+
+            <div class="item-form-group">
+              <h4 class="item-form-group-label">Details</h4>
+              <label>
+                Item name
+                <input id="itemName" type="text" required placeholder="Chocolate bar">
+              </label>
+              <label>
+                Category
+                <input id="itemCategory" type="text" placeholder="Snacks">
+              </label>
+              <label>
+                Barcode
+                <div class="inline-field">
+                  <input id="itemBarcode" type="text" placeholder="Scan or enter barcode" autocomplete="off">
+                  <button type="button" id="scanItemBarcodeButton" class="secondary-button">Scan</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="item-form-group">
+              <h4 class="item-form-group-label">Pricing</h4>
+              <label>
+                Bought price
+                <input id="buyPrice" type="text" inputmode="decimal" required placeholder="0.30">
+              </label>
+              <label>
+                Selling price
+                <input id="sellPrice" type="text" inputmode="decimal" required placeholder="0.60">
+              </label>
+            </div>
+
+            <div class="item-form-group">
+              <h4 class="item-form-group-label">Stock</h4>
+              <label>
+                Current stock
+                <input id="quantity" type="text" inputmode="numeric" placeholder="25">
+              </label>
+              <label>
+                Low stock alert
+                <input id="lowStock" type="text" inputmode="numeric" required value="5">
+              </label>
+              <label class="check-toggle">
+                <input id="itemInfinite" type="checkbox">
+                <span class="toggle-track" aria-hidden="true"></span>
+                <span class="check-toggle-label">
+                  <span class="check-toggle-title">∞ Infinite stock</span>
+                  <span class="check-toggle-sub">Never runs out when selling</span>
+                </span>
+              </label>
+            </div>
+
+            <div class="item-form-footer">
+              <div class="form-readout">
+                <span>Profit each</span>
+                <strong id="profitPreview">GBP 0.00</strong>
               </div>
-            </label>
-          </div>
-
-          <div class="item-form-group">
-            <h4 class="item-form-group-label">Pricing</h4>
-            <label>
-              Bought price
-              <input id="buyPrice" type="text" inputmode="decimal" required placeholder="0.30">
-            </label>
-            <label>
-              Selling price
-              <input id="sellPrice" type="text" inputmode="decimal" required placeholder="0.60">
-            </label>
-          </div>
-
-          <div class="item-form-group">
-            <h4 class="item-form-group-label">Stock</h4>
-            <label>
-              Current stock
-              <input id="quantity" type="text" inputmode="numeric" placeholder="25">
-            </label>
-            <label>
-              Low stock alert
-              <input id="lowStock" type="text" inputmode="numeric" required value="5">
-            </label>
-            <label class="check-toggle">
-              <input id="itemInfinite" type="checkbox">
-              <span class="toggle-track" aria-hidden="true"></span>
-              <span class="check-toggle-label">
-                <span class="check-toggle-title">∞ Infinite stock</span>
-                <span class="check-toggle-sub">Never runs out when selling</span>
-              </span>
-            </label>
-          </div>
-
-          <div class="item-form-footer">
-            <div class="form-readout">
-              <span>Profit each</span>
-              <strong id="profitPreview">GBP 0.00</strong>
+              <div class="item-form-actions">
+                <button type="submit" class="primary-button">Save item</button>
+                <button type="button" id="deleteItemButton" class="danger-button is-hidden">Delete item</button>
+              </div>
             </div>
-            <div class="item-form-actions">
-              <button type="submit" class="primary-button">Save item</button>
-              <button type="button" id="deleteItemButton" class="danger-button is-hidden">Delete item</button>
+          </form>
+
+          <div class="table-toolbar">
+            <label class="search-field">
+              Search stock
+              <input id="stockSearch" type="search" placeholder="Find an item">
+            </label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span id="stockCountLabel"></span>
+              <button type="button" id="scanToAddStockButton" class="primary-button">Scan to add stock</button>
             </div>
           </div>
-        </form>
 
-        <div class="table-toolbar">
-          <label class="search-field">
-            Search stock
-            <input id="stockSearch" type="search" placeholder="Find an item">
-          </label>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <span id="stockCountLabel"></span>
-            <button type="button" id="scanToAddStockButton" class="primary-button">Scan to add stock</button>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Category</th>
+                  <th>Barcode</th>
+                  <th>Cost</th>
+                  <th>Sell</th>
+                  <th>Profit each</th>
+                  <th>Stock</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="stockTableBody"></tbody>
+            </table>
           </div>
         </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Item</th>
-                <th>Category</th>
-                <th>Barcode</th>
-                <th>Cost</th>
-                <th>Sell</th>
-                <th>Profit each</th>
-                <th>Stock</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="stockTableBody"></tbody>
-          </table>
+        <div class="sub-panel is-hidden" id="stockSubReorder" data-subpanel="reorder">
+          <div class="section-heading tight">
+            <div>
+              <h4>Reorder Suggestions</h4>
+              <p>Estimated reorder quantities based on recent sales velocity and current stock levels.</p>
+            </div>
+          </div>
+          <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px;">
+            <label>
+              Lookback period (days)
+              <input id="reorderLookbackDays" type="number" inputmode="numeric" min="7" max="365" value="30" style="width:100px;">
+            </label>
+            <label>
+              Target weeks of stock
+              <input id="reorderTargetWeeks" type="number" inputmode="numeric" min="1" max="12" value="4" style="width:100px;">
+            </label>
+            <label>
+              Minimum order qty
+              <input id="reorderMinQty" type="number" inputmode="numeric" min="0" max="100" value="5" style="width:100px;">
+            </label>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Category</th>
+                  <th>Current Stock</th>
+                  <th>Avg Weekly Sales</th>
+                  <th>Weeks Remaining</th>
+                  <th>Suggested Order</th>
+                  <th>Est. Cost</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="reorderTableBody"></tbody>
+            </table>
+          </div>
+          <div id="reorderEmptyState" class="empty-state is-hidden" style="text-align:center;padding:32px;color:var(--muted);">
+            No reorder suggestions. All items are well-stocked or have no sales history.
+          </div>
         </div>
       </section>
 
@@ -4370,6 +4459,11 @@ body.dark-mode .modal::backdrop {
     elements.stockSearch = document.querySelector("#stockSearch");
     elements.stockCountLabel = document.querySelector("#stockCountLabel");
     elements.stockTableBody = document.querySelector("#stockTableBody");
+    elements.reorderLookbackDays = document.querySelector("#reorderLookbackDays");
+    elements.reorderTargetWeeks = document.querySelector("#reorderTargetWeeks");
+    elements.reorderMinQty = document.querySelector("#reorderMinQty");
+    elements.reorderTableBody = document.querySelector("#reorderTableBody");
+    elements.reorderEmptyState = document.querySelector("#reorderEmptyState");
     elements.summaryGrid = document.querySelector(".summary-grid");
     elements.adminSectionTitle = document.querySelector("#adminSectionTitle");
     elements.eventBanner = document.querySelector("#eventBanner");
@@ -4673,6 +4767,11 @@ body.dark-mode .modal::backdrop {
       button.addEventListener("click", () => setActiveTab(button.dataset.tab));
     });
 
+    // Stock sub-tabs
+    document.querySelectorAll(".sub-tab[data-subtab]").forEach((button) => {
+      button.addEventListener("click", () => setStockSubTab(button.dataset.subtab));
+    });
+
     elements.itemForm.addEventListener("submit", handleSaveItem);
     elements.deleteItemButton.addEventListener("click", handleDeleteItem);
     [elements.buyPrice, elements.sellPrice].forEach((input) => {
@@ -4687,6 +4786,10 @@ body.dark-mode .modal::backdrop {
     });
     elements.clearItemFormButton.addEventListener("click", clearItemForm);
     elements.stockSearch.addEventListener("input", renderStockTable);
+    elements.reorderLookbackDays?.addEventListener("input", renderReorderSuggestions);
+    elements.reorderTargetWeeks?.addEventListener("input", renderReorderSuggestions);
+    elements.reorderMinQty?.addEventListener("input", renderReorderSuggestions);
+    elements.reorderTableBody?.addEventListener("click", handleReorderAction);
     elements.sellSearch.addEventListener("input", renderSellGrid);
     elements.eventForm.addEventListener("submit", handleSaveEvent);
     elements.clearEventFormButton.addEventListener("click", clearEventForm);
@@ -6603,6 +6706,7 @@ body.dark-mode .modal::backdrop {
     renderMaintenanceSchedule();
     renderMaintenanceBanner();
     renderLowStockBanner();
+    renderReorderSuggestions();
   }
 
   function setActiveTab(tab, render = true) {
@@ -8479,6 +8583,104 @@ body.dark-mode .modal::backdrop {
     }).join("");
   }
 
+  function setStockSubTab(subtab) {
+    document.querySelectorAll(".sub-tab[data-subtab]").forEach((button) => {
+      button.classList.toggle("is-active", button.dataset.subtab === subtab);
+    });
+    document.querySelectorAll(".sub-panel[data-subpanel]").forEach((panel) => {
+      panel.classList.toggle("is-hidden", panel.dataset.subpanel !== subtab);
+    });
+    if (subtab === "reorder") {
+      renderReorderSuggestions();
+    }
+  }
+
+  function renderReorderSuggestions() {
+    const lookbackDays = Number(elements.reorderLookbackDays?.value) || 30;
+    const targetWeeks = Number(elements.reorderTargetWeeks?.value) || 4;
+    const minQty = Number(elements.reorderMinQty?.value) || 5;
+
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - lookbackDays);
+
+    const salesInPeriod = store.sales.filter((sale) => {
+      const saleDate = new Date(sale.createdAt);
+      return saleDate >= cutoff;
+    });
+
+    const salesByItem = salesInPeriod.reduce((acc, sale) => {
+      const itemId = sale.itemId;
+      if (!acc[itemId]) acc[itemId] = 0;
+      acc[itemId] += sale.quantity;
+      return acc;
+    }, {});
+
+    const weeksInPeriod = Math.max(1, lookbackDays / 7);
+
+    const suggestions = store.items
+      .filter((item) => !isInfiniteStock(item))
+      .map((item) => {
+        const totalSold = salesByItem[item.id] || 0;
+        const avgWeeklySales = totalSold / weeksInPeriod;
+        const currentStock = Number(item.quantity || 0);
+        const weeksRemaining = avgWeeklySales > 0 ? currentStock / avgWeeklySales : Infinity;
+        const targetStock = avgWeeklySales * targetWeeks;
+        const suggestedOrder = Math.max(0, Math.ceil(targetStock - currentStock));
+        const estCost = roundMoney(suggestedOrder * item.buyPrice);
+
+        return {
+          item,
+          totalSold,
+          avgWeeklySales: roundMoney(avgWeeklySales),
+          weeksRemaining: weeksRemaining === Infinity ? "∞" : roundMoney(weeksRemaining),
+          suggestedOrder,
+          estCost,
+          priority: avgWeeklySales > 0 && weeksRemaining < targetWeeks ? "high" : avgWeeklySales > 0 ? "normal" : "none"
+        };
+      })
+      .filter((s) => s.priority !== "none" && s.suggestedOrder >= minQty)
+      .sort((a, b) => {
+        const priorityOrder = { high: 0, normal: 1 };
+        return (priorityOrder[a.priority] || 2) - (priorityOrder[b.priority] || 2);
+      });
+
+    const tbody = elements.reorderTableBody;
+    const emptyState = elements.reorderEmptyState;
+
+    if (!suggestions.length) {
+      tbody.innerHTML = "";
+      emptyState.classList.remove("is-hidden");
+      return;
+    }
+
+    emptyState.classList.add("is-hidden");
+    tbody.innerHTML = suggestions.map((s) => {
+      const priorityClass = s.priority === "high" ? "status-badge danger" : "status-badge warning";
+      const priorityLabel = s.priority === "high" ? "Urgent" : "Soon";
+      return `
+        <tr>
+          <td>
+            <div class="item-title">
+              <strong>${escapeHtml(s.item.name)}</strong>
+            </div>
+          </td>
+          <td>${escapeHtml(s.item.category || "")}</td>
+          <td>${Number(s.item.quantity || 0)}</td>
+          <td>${s.avgWeeklySales}</td>
+          <td>${s.weeksRemaining}</td>
+          <td><strong>${s.suggestedOrder}</strong></td>
+          <td>${money.format(s.estCost)}</td>
+          <td>
+            <div class="actions-row">
+              <span class="${priorityClass}">${priorityLabel}</span>
+              <button type="button" class="icon-button" data-action="addStock" data-id="${s.item.id}" data-qty="${s.suggestedOrder}" title="Add ${s.suggestedOrder} to stock">+${s.suggestedOrder}</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
   function handleStockAction(event) {
     const button = event.target.closest("button[data-action]");
     if (!button) {
@@ -8509,6 +8711,27 @@ body.dark-mode .modal::backdrop {
       elements.sellForm.querySelector("button[type='submit']").textContent = "Add stock";
       openModal(elements.sellDialog);
     }
+  }
+
+  function handleReorderAction(event) {
+    const button = event.target.closest("button[data-action='addStock']");
+    if (!button) {
+      return;
+    }
+    const item = findItem(button.dataset.id);
+    if (!item) {
+      showToast("That item could not be found.");
+      return;
+    }
+    const qty = Number(button.dataset.qty) || 1;
+    item.quantity = Number(item.quantity || 0) + qty;
+    item.updatedAt = new Date().toISOString();
+    scheduleSave();
+    showToast(`Added ${qty} to ${item.name}. New stock: ${item.quantity}`);
+    renderReorderSuggestions();
+    renderStockTable();
+    renderSellGrid();
+    renderSummary();
   }
 
   function populateItemForm(item) {
