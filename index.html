@@ -3373,6 +3373,15 @@ body.dark-mode .modal::backdrop {
               </table>
             </div>
           </section>
+          <section class="panel-block">
+            <h4>By Event</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Event</th><th>Sales</th><th>Units</th><th>Revenue</th><th>Profit</th></tr></thead>
+                <tbody id="reportByEventBody"></tbody>
+              </table>
+            </div>
+          </section>
         </section>
 
       </section>
@@ -7603,6 +7612,22 @@ body.dark-mode .modal::backdrop {
         `<tr><td>${escapeHtml(name)}</td><td>${data.qty}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
       ).join("")
       : `<tr><td colspan="4" class="empty-state">${reportEmptyMessage()}</td></tr>`;
+
+    const byEvent = {};
+    for (const sale of sales) {
+      const key = sale.eventName || "No event";
+      if (!byEvent[key]) byEvent[key] = { count: 0, units: 0, revenue: 0, profit: 0 };
+      byEvent[key].count++;
+      byEvent[key].units += Number(sale.quantity || 0);
+      byEvent[key].revenue += Number(sale.revenue || 0);
+      byEvent[key].profit += Number(sale.profit || 0);
+    }
+    const eventEntries = Object.entries(byEvent).sort((a, b) => b[1].revenue - a[1].revenue);
+    document.getElementById("reportByEventBody").innerHTML = eventEntries.length
+      ? eventEntries.map(([name, data]) =>
+        `<tr><td>${escapeHtml(name)}</td><td>${data.count}</td><td>${data.units}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
+      ).join("")
+      : `<tr><td colspan="5" class="empty-state">${reportEmptyMessage()}</td></tr>`;
   }
 
   function exportReportCsv() {
@@ -7611,7 +7636,7 @@ body.dark-mode .modal::backdrop {
       showToast("No sales to export.");
       return;
     }
-    const rows = [["Date", "Seller", "Item", "Qty", "Revenue", "Profit", "Payment"]];
+    const rows = [["Date", "Seller", "Item", "Qty", "Revenue", "Profit", "Payment", "Event"]];
     for (const sale of sales) {
       rows.push([
         sale.createdAt,
@@ -7620,7 +7645,8 @@ body.dark-mode .modal::backdrop {
         sale.quantity,
         sale.revenue,
         sale.profit,
-        sale.paymentMethod || ""
+        sale.paymentMethod || "",
+        sale.eventName || ""
       ]);
     }
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
@@ -9997,6 +10023,8 @@ body.dark-mode .modal::backdrop {
       const revenue = roundMoney(priced.sellPrice * line.quantity);
       const cost = roundMoney(line.buyPrice * line.quantity);
       const profit = roundMoney(revenue - cost);
+      const activeEvent = store.events.find((event) => getEventStatus(event) === "active");
+
       sales.push({
         id: uid("sale"),
         itemId: item.id,
@@ -10012,6 +10040,8 @@ body.dark-mode .modal::backdrop {
         foreignTxId: sumupRef || undefined,
         sellerId: currentUser.id,
         sellerName: currentUser.displayName,
+        eventId: activeEvent?.id,
+        eventName: activeEvent?.name,
         createdAt: new Date().toISOString()
       });
     }
