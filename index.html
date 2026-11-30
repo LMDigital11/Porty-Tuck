@@ -1818,6 +1818,31 @@ tbody tr:last-child td {
   gap: 10px;
 }
 
+.conflict-summary {
+  max-height: 240px;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.03);
+  text-align: left;
+}
+
+.conflict-summary ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.conflict-summary li {
+  font-size: 0.9rem;
+}
+
+.conflict-actions {
+  flex-wrap: wrap;
+}
+
 .danger-modal {
   border-color: rgba(179, 72, 53, 0.35);
 }
@@ -2440,6 +2465,7 @@ body.dark-mode .modal::backdrop {
 
 
 .dark-mode .panel-block,.dark-mode .summary-card,.dark-mode .admin-card{background:#1b1f1b;border-color:rgba(255,255,255,0.08)}
+.dark-mode .conflict-summary{background:rgba(255,255,255,0.05)}
 </style>
   <!-- QR scanner loaded lazily when needed -->
   <script>
@@ -2453,6 +2479,8 @@ body.dark-mode .modal::backdrop {
     <span id="saveFailureBannerText">⚠ Failed to save data. Changes may be lost.</span>
     <span id="saveFailureBannerDetail" class="status-banner-detail"></span>
     <button type="button" id="retrySaveButton">Retry now</button>
+    <button type="button" id="reviewConflictButton" class="is-hidden">Review conflict</button>
+    <button type="button" id="bannerOverwriteButton" class="is-hidden">Overwrite server</button>
     <button type="button" id="dismissSaveFailureButton">Dismiss</button>
   </div>
   <div id="offlineBanner" class="status-banner banner-offline is-hidden" role="alert">
@@ -3666,6 +3694,20 @@ body.dark-mode .modal::backdrop {
     </div>
   </dialog>
 
+  <dialog id="conflictDialog" class="modal danger-modal">
+    <h3>Save conflict — choose what to keep</h3>
+    <p id="conflictIntro">Another session saved newer data.</p>
+    <div id="conflictSummary" class="conflict-summary" aria-live="polite"></div>
+    <p id="conflictWarning" class="alert-card warning" style="margin-top:4px;">
+      Your local changes are kept in this browser until you choose. Overwriting replaces the server copy with yours.
+    </p>
+    <div class="modal-actions conflict-actions">
+      <button type="button" id="conflictKeepWorkingButton" class="secondary-button">Keep working</button>
+      <button type="button" id="conflictUseServerButton" class="ghost-button">Use server version</button>
+      <button type="button" id="conflictOverwriteButton" class="danger-button">Overwrite server</button>
+    </div>
+  </dialog>
+
   <dialog id="undoSaleDialog" class="modal danger-modal">
     <form id="undoSaleForm" method="dialog">
       <h3>Undo last cash sale?</h3>
@@ -3991,6 +4033,8 @@ body.dark-mode .modal::backdrop {
   <script>
 (() => {
   const STORAGE_KEY = "tuck-shop-manager-v1";
+  const OFFLINE_QUEUE_KEY = "tuck-offline-queue";
+  const CONFLICT_STORAGE_KEY = "tuck-conflict-local";
   const API_URL = "/api"; // Cloudflare Worker endpoint
   const DEFAULT_ADMIN = {
     username: "admin",
@@ -4178,6 +4222,9 @@ body.dark-mode .modal::backdrop {
   let healthCheckTimerId = null;
   let serverHealthy = true;
   let saveStatus = { status: "saved", message: "Saved", detail: "" };
+  let unsavedLocalChanges = false;
+  let conflictState = null;
+  let conflictResolutionBusy = false;
   let rateLimitTimerId = null;
   let rateLimitUntil = 0;
   let debounceSaveTimerId = null;
@@ -4189,12 +4236,29 @@ body.dark-mode .modal::backdrop {
   async function init() {
     cacheElements();
     store = await loadStore();
+    const restoredConflict = restoreConflictSnapshot();
+    if (restoredConflict) {
+      store = await migrateStore(restoredConflict.store);
+      remoteStoreVersion = restoredConflict.baseVersion ?? remoteStoreVersion;
+      unsavedLocalChanges = true;
+      conflictState = {
+        localStore: store,
+        serverStore: null,
+        serverVersion: null,
+        localBaseVersion: remoteStoreVersion
+      };
+      setSaveStatus("conflict", "Conflict", "Unresolved changes from your last session. Review to finish saving.");
+      showSaveFailureBanner(
+        "Unresolved save conflict from your last session.",
+        "Your changes are still here. Review the differences.",
+        "conflict"
+      );
+    }
     if (remoteStoreVersion != null) lastKnownVersion = remoteStoreVersion;
     updateOrderDateDefaults();
     fetchClientIp();
     bindEvents();
     updateOfflineBanner();
-    flushOfflineQueue();
     await updateLoginHint();
     applyRequestedTab();
     renderAuth();
@@ -4207,21 +4271,27 @@ body.dark-mode .modal::backdrop {
     startHealthCheck();
     if (currentUser && authToken) startSessionExpiryTimer();
     checkBackupReminder();
+    if (conflictState) await prepareConflictReview();
+    else flushOfflineQueue();
     setInterval(async () => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden" || conflictState) return;
       try {
         const r = await fetch(`${API_URL}/version`);
         if (!r.ok) return;
         const d = await r.json();
-        if (d.storeVersion && d.storeVersion !== lastKnownVersion) {
-          lastKnownVersion = d.storeVersion;
-          store = await loadStore(2, 500);
-          if (currentUser && authToken) {
-            renderAll();
-          } else if (isPublicOrderMode()) {
-            renderPublicOrderPicker();
-            updatePublicOrderTotal();
-          }
+        const serverVersion = d.storeVersion;
+        if (!serverVersion || serverVersion === lastKnownVersion) return;
+        if (unsavedLocalChanges || debounceSaveTimerId) {
+          await handleExternalVersionChange(serverVersion);
+          return;
+        }
+        lastKnownVersion = serverVersion;
+        store = await loadStore(2, 500);
+        if (currentUser && authToken) {
+          renderAll();
+        } else if (isPublicOrderMode()) {
+          renderPublicOrderPicker();
+          updatePublicOrderTotal();
         }
       } catch {}
     }, 15000);
@@ -4564,6 +4634,14 @@ body.dark-mode .modal::backdrop {
     elements.saveFailureBannerDetail = document.querySelector("#saveFailureBannerDetail");
     elements.retrySaveButton = document.querySelector("#retrySaveButton");
     elements.dismissSaveFailureButton = document.querySelector("#dismissSaveFailureButton");
+    elements.reviewConflictButton = document.querySelector("#reviewConflictButton");
+    elements.bannerOverwriteButton = document.querySelector("#bannerOverwriteButton");
+    elements.conflictDialog = document.querySelector("#conflictDialog");
+    elements.conflictIntro = document.querySelector("#conflictIntro");
+    elements.conflictSummary = document.querySelector("#conflictSummary");
+    elements.conflictKeepWorkingButton = document.querySelector("#conflictKeepWorkingButton");
+    elements.conflictUseServerButton = document.querySelector("#conflictUseServerButton");
+    elements.conflictOverwriteButton = document.querySelector("#conflictOverwriteButton");
     elements.offlineBanner = document.querySelector("#offlineBanner");
     elements.offlineBannerText = document.querySelector("#offlineBannerText");
     elements.healthDownBanner = document.querySelector("#healthDownBanner");
@@ -4747,6 +4825,11 @@ body.dark-mode .modal::backdrop {
     elements.confirmAllSumupButton.addEventListener("click", handleConfirmAllSumup);
     elements.retrySaveButton.addEventListener("click", handleRetrySave);
     elements.dismissSaveFailureButton.addEventListener("click", hideSaveFailureBanner);
+    elements.reviewConflictButton.addEventListener("click", openConflictReview);
+    elements.bannerOverwriteButton.addEventListener("click", handleOverwriteConflict);
+    elements.conflictKeepWorkingButton.addEventListener("click", closeConflictReview);
+    elements.conflictUseServerButton.addEventListener("click", handleUseServerVersion);
+    elements.conflictOverwriteButton.addEventListener("click", handleOverwriteConflict);
     elements.changeSecurityCodeButton.addEventListener("click", openChangeSecurityCode);
     elements.changeSecurityCodeForm.addEventListener("submit", handleChangeSecurityCodeSubmit);
     elements.cancelChangeSecurityCodeButton.addEventListener("click", cancelChangeSecurityCode);
@@ -5190,16 +5273,36 @@ body.dark-mode .modal::backdrop {
   }
 
   function scheduleSave(targetStore = store, immediate = false) {
+    if (conflictState) {
+      conflictState.localStore = targetStore;
+      saveConflictSnapshot(targetStore, conflictState.localBaseVersion);
+      setSaveStatus("conflict", "Conflict", "Your latest changes are kept. Review the conflict to finish saving.");
+      showSaveFailureBanner(
+        "Another session saved newer data.",
+        "Your latest changes are kept. Review the conflict to finish saving.",
+        "conflict"
+      );
+      return;
+    }
+    unsavedLocalChanges = true;
+    setSaveStatus("saving", "Saving…", "Syncing your changes.");
+    clearTimeout(debounceSaveTimerId);
     if (immediate) {
-      clearTimeout(debounceSaveTimerId);
+      debounceSaveTimerId = null;
       doSave(targetStore);
       return;
     }
-    clearTimeout(debounceSaveTimerId);
-    debounceSaveTimerId = setTimeout(() => doSave(targetStore), 500);
+    debounceSaveTimerId = setTimeout(() => {
+      debounceSaveTimerId = null;
+      doSave(targetStore);
+    }, 500);
   }
 
   async function doSave(targetStore = store) {
+    if (conflictState) {
+      saveConflictSnapshot(targetStore, conflictState.localBaseVersion);
+      return;
+    }
     try {
       const headers = { "Content-Type": "application/json" };
       if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
@@ -5224,23 +5327,23 @@ body.dark-mode .modal::backdrop {
       }
       if (response.status === 409) {
         const data = await response.json().catch(() => ({}));
-        const serverVersion = data.currentVersion ?? "unknown";
-        setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}; local changes were not applied.`);
-        showSaveFailureBanner(
-          "Another session saved newer data.",
-          `Server version ${serverVersion}. The latest data has been loaded — re-apply any unsaved changes.`
+        await handleSaveConflict(
+          targetStore,
+          data.currentVersion ?? remoteStoreVersion ?? "unknown",
+          remoteStoreVersion ?? null,
+          "save"
         );
-        showToast("Data conflict — latest data loaded. Your unsaved changes were not applied.");
-        console.warn("Stale save rejected, reloading.", data);
-        store = await loadStore(3, 500);
-        renderAll();
         return;
       }
       if (!response.ok) {
         throw new Error(`Server rejected the save (${response.status}).`);
       }
       const data = await response.json();
-      if (data.storeVersion != null) remoteStoreVersion = data.storeVersion;
+      if (data.storeVersion != null) {
+        remoteStoreVersion = data.storeVersion;
+        lastKnownVersion = data.storeVersion;
+      }
+      unsavedLocalChanges = false;
       setSaveStatus("saved", "Saved", `Version ${remoteStoreVersion ?? "unknown"}.`);
       hideSaveFailureBanner();
       flushOfflineQueue();
@@ -5254,13 +5357,346 @@ body.dark-mode .modal::backdrop {
         return;
       }
       setSaveStatus("error", "Save failed", "The server could not be reached. Try again.");
-      showSaveFailureBanner("Could not save your changes.", "Check your connection, then retry.");
+      showSaveFailureBanner("Could not save your changes.", "Check your connection, then retry.", "error");
     }
+  }
+
+  async function handleSaveConflict(localStore, serverVersion, localBaseVersion, reason = "save") {
+    clearTimeout(debounceSaveTimerId);
+    debounceSaveTimerId = null;
+    unsavedLocalChanges = true;
+    if (localStore && localStore !== store) store = localStore;
+    conflictState = {
+      localStore: store,
+      serverStore: null,
+      serverVersion: serverVersion ?? "unknown",
+      localBaseVersion: localBaseVersion ?? remoteStoreVersion ?? null,
+      reason
+    };
+    saveConflictSnapshot(store, conflictState.localBaseVersion);
+    setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}. Your changes are kept.`);
+    showSaveFailureBanner(
+      reason === "offline" ? "Offline changes conflict with newer server data." : "Another session saved newer data.",
+      "Your changes are kept. Review the differences to choose a version.",
+      "conflict"
+    );
+    showToast("Data conflict — your changes are kept.");
+    console.warn("Stale save rejected, keeping local changes.", { serverVersion, localBaseVersion });
+    if (currentUser && authToken) renderAll();
+    await prepareConflictReview();
+  }
+
+  async function handleExternalVersionChange(serverVersion) {
+    if (conflictState) return;
+    clearTimeout(debounceSaveTimerId);
+    debounceSaveTimerId = null;
+    const localBaseVersion = remoteStoreVersion ?? lastKnownVersion ?? null;
+    conflictState = {
+      localStore: store,
+      serverStore: null,
+      serverVersion,
+      localBaseVersion,
+      reason: "poll"
+    };
+    saveConflictSnapshot(store, localBaseVersion);
+    unsavedLocalChanges = true;
+    setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}. Your changes are kept.`);
+    showSaveFailureBanner(
+      "Another session saved newer data.",
+      "Your changes are kept. Review the differences to choose a version.",
+      "conflict"
+    );
+    showToast("Another session saved data — review the conflict when ready.");
+    await prepareConflictReview();
+  }
+
+  async function fetchServerStoreSnapshot() {
+    const headers = {};
+    if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+    const response = await fetch(`${API_URL}/load`, { headers });
+    if (!response.ok) throw new Error(`Could not load server data (${response.status}).`);
+    const data = await response.json();
+    if (!data || !data.store) throw new Error("Server returned no store data.");
+    return { store: await migrateStore(data.store), storeVersion: data.storeVersion ?? 1 };
+  }
+
+  async function prepareConflictReview() {
+    const state = conflictState;
+    if (!state) return;
+    try {
+      const snapshot = await fetchServerStoreSnapshot();
+      if (conflictState !== state) return;
+      state.serverStore = snapshot.store;
+      state.serverVersion = snapshot.storeVersion ?? state.serverVersion;
+      state.serverError = "";
+    } catch (error) {
+      if (conflictState !== state) return;
+      state.serverStore = null;
+      state.serverError = error?.message || "Could not load the server copy.";
+      console.error("Could not load server copy for conflict review:", error);
+    }
+    renderConflictDialog();
+    if (!elements.conflictDialog.open) openModal(elements.conflictDialog);
+  }
+
+  function renderConflictDialog() {
+    if (!elements.conflictDialog || !conflictState) return;
+    const serverVersion = conflictState.serverVersion ?? "unknown";
+    const baseVersion = conflictState.localBaseVersion ?? "unknown";
+    elements.conflictIntro.textContent =
+      `Your changes were based on version ${baseVersion}. The server is now version ${serverVersion}.`;
+    const lines = conflictState.serverStore
+      ? describeStoreDifferences(conflictState.localStore, conflictState.serverStore)
+      : [
+          conflictState.serverError
+            ? `Could not load the server copy for comparison: ${conflictState.serverError}`
+            : "Could not load the server copy for comparison."
+        ];
+    elements.conflictSummary.innerHTML = `<ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`;
+  }
+
+  function describeStoreDifferences(localStore, serverStore) {
+    const sanitize = (source) => {
+      const store = source || {};
+      return {
+        users: (Array.isArray(store.users) ? store.users : []).map((user) => {
+          const { salt, passwordHash, pwEnc, ...rest } = user || {};
+          return rest;
+        }),
+        items: Array.isArray(store.items) ? store.items : [],
+        sales: Array.isArray(store.sales) ? store.sales : [],
+        stockEvents: Array.isArray(store.stockEvents) ? store.stockEvents : [],
+        events: Array.isArray(store.events) ? store.events : [],
+        userEvents: Array.isArray(store.userEvents) ? store.userEvents : [],
+        orders: Array.isArray(store.orders) ? store.orders : [],
+        recurringOrders: Array.isArray(store.recurringOrders) ? store.recurringOrders : [],
+        orderHistory: Array.isArray(store.orderHistory) ? store.orderHistory : [],
+        deals: Array.isArray(store.deals) ? store.deals : [],
+        lifetime: store.lifetime || {},
+        money: store.money || {},
+        maintenance: store.maintenance || {},
+        lockout: store.lockout || {},
+        maintenanceSchedule: Array.isArray(store.maintenanceSchedule) ? store.maintenanceSchedule : [],
+        apiConfig: store.apiConfig || {}
+      };
+    };
+    const local = sanitize(localStore);
+    const server = sanitize(serverStore);
+    const lines = [];
+    const arrayFields = [
+      ["users", "Users"],
+      ["items", "Items"],
+      ["sales", "Sales"],
+      ["stockEvents", "Stock events"],
+      ["events", "Events"],
+      ["userEvents", "Activity log"],
+      ["orders", "Orders"],
+      ["recurringOrders", "Recurring orders"],
+      ["orderHistory", "Order history"],
+      ["deals", "Deals"],
+      ["maintenanceSchedule", "Maintenance schedule"]
+    ];
+    for (const [key, label] of arrayFields) {
+      const line = describeArrayDifference(local[key], server[key], label);
+      if (line) lines.push(line);
+    }
+    const sectionLabels = [
+      ["lifetime", "Lifetime totals"],
+      ["money", "Money balances"],
+      ["maintenance", "Maintenance status"],
+      ["lockout", "Lockout status"],
+      ["apiConfig", "Security code setting"]
+    ];
+    for (const [key, label] of sectionLabels) {
+      if (stableStringify(local[key]) !== stableStringify(server[key])) lines.push(`${label} differ.`);
+    }
+    if (!lines.length) lines.push("No data sections look different, but the save version changed.");
+    return lines;
+  }
+
+  function describeArrayDifference(localArray, serverArray, label) {
+    if (stableStringify(localArray) === stableStringify(serverArray)) return null;
+    const localById = new Map(
+      localArray.filter((item) => item && item.id != null).map((item) => [String(item.id), item])
+    );
+    const serverById = new Map(
+      serverArray.filter((item) => item && item.id != null).map((item) => [String(item.id), item])
+    );
+    if (localById.size !== localArray.length || serverById.size !== serverArray.length) {
+      const max = Math.max(localArray.length, serverArray.length);
+      let changed = 0;
+      for (let i = 0; i < max; i++) {
+        if (stableStringify(localArray[i]) !== stableStringify(serverArray[i])) changed++;
+      }
+      return `${label}: ${changed} ${changed === 1 ? "entry" : "entries"} differ (${localArray.length} yours, ${serverArray.length} server).`;
+    }
+    let localOnly = 0;
+    let serverOnly = 0;
+    let changed = 0;
+    for (const [id, item] of localById) {
+      if (!serverById.has(id)) localOnly++;
+      else if (stableStringify(item) !== stableStringify(serverById.get(id))) changed++;
+    }
+    for (const id of serverById.keys()) {
+      if (!localById.has(id)) serverOnly++;
+    }
+    const parts = [];
+    if (localOnly) parts.push(`${localOnly} only in yours`);
+    if (serverOnly) parts.push(`${serverOnly} only on server`);
+    if (changed) parts.push(`${changed} changed`);
+    return `${label}: ${parts.join(", ")}.`;
+  }
+
+  function stableStringify(value) {
+    if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+    if (value && typeof value === "object") {
+      const keys = Object.keys(value).sort();
+      return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
+    }
+    const json = JSON.stringify(value);
+    return json === undefined ? "undefined" : json;
+  }
+
+  function openConflictReview() {
+    if (!conflictState) return;
+    prepareConflictReview();
+  }
+
+  function closeConflictReview() {
+    closeModal(elements.conflictDialog);
+    showSaveFailureBanner(
+      "Another session saved newer data.",
+      "Your changes are kept. Review the conflict to finish saving.",
+      "conflict"
+    );
+  }
+
+  async function handleUseServerVersion() {
+    if (!conflictState || conflictResolutionBusy) return;
+    conflictResolutionBusy = true;
+    try {
+      let serverStore = conflictState.serverStore;
+      if (!serverStore) {
+        const snapshot = await fetchServerStoreSnapshot();
+        serverStore = snapshot.store;
+        conflictState.serverVersion = snapshot.storeVersion ?? conflictState.serverVersion;
+      }
+      const parsedVersion = Number(conflictState.serverVersion);
+      if (Number.isFinite(parsedVersion)) {
+        remoteStoreVersion = parsedVersion;
+        lastKnownVersion = parsedVersion;
+      }
+      store = serverStore;
+      unsavedLocalChanges = false;
+      clearConflictState();
+      clearOfflineQueue();
+      updateOfflineBanner();
+      closeModal(elements.conflictDialog);
+      hideSaveFailureBanner();
+      setSaveStatus(
+        "saved",
+        "Server version loaded",
+        `Version ${remoteStoreVersion ?? "unknown"}. Your local changes were discarded.`
+      );
+      renderAll();
+      showToast("Server version loaded. Your local changes were discarded.");
+    } catch (error) {
+      console.error("Could not load server version:", error);
+      showToast("Could not load the server version. Try again.");
+      renderConflictDialog();
+    } finally {
+      conflictResolutionBusy = false;
+    }
+  }
+
+  async function handleOverwriteConflict() {
+    if (!conflictState || conflictResolutionBusy) return;
+    conflictResolutionBusy = true;
+    try {
+      const parsedVersion = Number(conflictState.serverVersion);
+      if (Number.isFinite(parsedVersion)) {
+        remoteStoreVersion = parsedVersion;
+        lastKnownVersion = parsedVersion;
+      }
+      const localForSave = mergeProtectedFields(conflictState.localStore, conflictState.serverStore);
+      store = localForSave;
+      clearConflictState();
+      clearOfflineQueue();
+      updateOfflineBanner();
+      closeModal(elements.conflictDialog);
+      setSaveStatus("saving", "Saving…", "Overwriting the server with your changes.");
+      await doSave(store);
+      if (!conflictState) {
+        hideSaveFailureBanner();
+        showToast("Your changes overwrote the server version.");
+      }
+    } catch (error) {
+      console.error("Could not overwrite server version:", error);
+      showToast("Could not overwrite the server version. Try again.");
+    } finally {
+      conflictResolutionBusy = false;
+    }
+  }
+
+  function mergeProtectedFields(localStore, serverStore) {
+    const merged = JSON.parse(JSON.stringify(localStore || blankStore()));
+    if (!serverStore) return merged;
+    const serverUsers = Array.isArray(serverStore.users) ? serverStore.users : [];
+    merged.users = (Array.isArray(merged.users) ? merged.users : []).map((user) => {
+      const serverUser = serverUsers.find((item) => item && item.id === user.id);
+      if (!serverUser) return user;
+      const next = { ...user };
+      for (const key of ["salt", "passwordHash", "pwEnc", "hasPasswordRecovery"]) {
+        if (next[key] == null && serverUser[key] != null) next[key] = serverUser[key];
+      }
+      return next;
+    });
+    if (!merged.apiConfig || merged.apiConfig.cashRemovalCode === "***" || merged.apiConfig.cashRemovalCode == null) {
+      merged.apiConfig = {
+        ...(merged.apiConfig || {}),
+        cashRemovalCode: serverStore.apiConfig?.cashRemovalCode ?? ""
+      };
+    }
+    return merged;
+  }
+
+  function saveConflictSnapshot(localStore, baseVersion) {
+    try {
+      localStorage.setItem(CONFLICT_STORAGE_KEY, JSON.stringify({
+        store: localStore,
+        baseVersion: baseVersion ?? remoteStoreVersion ?? null,
+        savedAt: Date.now()
+      }));
+    } catch {}
+  }
+
+  function restoreConflictSnapshot() {
+    try {
+      const raw = localStorage.getItem(CONFLICT_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.store) {
+        localStorage.removeItem(CONFLICT_STORAGE_KEY);
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearConflictState() {
+    conflictState = null;
+    try { localStorage.removeItem(CONFLICT_STORAGE_KEY); } catch {}
+  }
+
+  function clearOfflineQueue() {
+    try { localStorage.removeItem(OFFLINE_QUEUE_KEY); } catch {}
   }
 
   function getOfflineQueueCount() {
     try {
-      const pending = JSON.parse(localStorage.getItem("tuck-offline-queue") || "[]");
+      const pending = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
       return Array.isArray(pending) ? pending.length : 0;
     } catch {
       return 0;
@@ -5269,10 +5705,14 @@ body.dark-mode .modal::backdrop {
 
   function queueOfflineSave(targetStore) {
     try {
-      const pending = JSON.parse(localStorage.getItem("tuck-offline-queue") || "[]");
-      pending.push({ store: targetStore, timestamp: Date.now() });
+      const pending = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
+      pending.push({
+        store: targetStore,
+        baseVersion: conflictState ? conflictState.localBaseVersion : remoteStoreVersion,
+        timestamp: Date.now()
+      });
       if (pending.length > 20) pending.splice(0, pending.length - 20);
-      localStorage.setItem("tuck-offline-queue", JSON.stringify(pending));
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(pending));
       return pending.length;
     } catch {
       return -1;
@@ -5281,14 +5721,23 @@ body.dark-mode .modal::backdrop {
 
   async function flushOfflineQueue() {
     try {
-      const pending = JSON.parse(localStorage.getItem("tuck-offline-queue") || "[]");
+      const pending = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
       if (!Array.isArray(pending) || !pending.length) {
         updateOfflineBanner();
         return;
       }
       const latest = pending[pending.length - 1];
-      localStorage.removeItem("tuck-offline-queue");
+      localStorage.removeItem(OFFLINE_QUEUE_KEY);
       updateOfflineBanner();
+      const queuedBase = latest.baseVersion ?? null;
+      if (conflictState) {
+        saveConflictSnapshot(latest.store, conflictState.localBaseVersion);
+        return;
+      }
+      if (queuedBase != null && remoteStoreVersion != null && queuedBase !== remoteStoreVersion) {
+        await handleSaveConflict(latest.store, remoteStoreVersion, queuedBase, "offline");
+        return;
+      }
       await doSave(latest.store);
     } catch {
       updateOfflineBanner();
@@ -5306,6 +5755,7 @@ body.dark-mode .modal::backdrop {
     elements.adminSaveStatusDetail.textContent = saveStatus.detail;
     const colors = {
       saved: "var(--green)",
+      saving: "var(--amber, #f59e0b)",
       offline: "#e65100",
       conflict: "var(--danger-color, #d32f2f)",
       error: "var(--danger-color, #d32f2f)",
@@ -5314,7 +5764,12 @@ body.dark-mode .modal::backdrop {
   }
 
   function handleRetrySave() {
+    if (conflictState) {
+      openConflictReview();
+      return;
+    }
     clearTimeout(debounceSaveTimerId);
+    debounceSaveTimerId = null;
     doSave(store);
   }
 
@@ -5331,15 +5786,22 @@ body.dark-mode .modal::backdrop {
     }
   }
 
-  function showSaveFailureBanner(message, detail = "") {
+  function showSaveFailureBanner(message, detail = "", kind = "error") {
     if (elements.saveFailureBannerText) elements.saveFailureBannerText.textContent = `⚠ ${message}`;
     if (elements.saveFailureBannerDetail) elements.saveFailureBannerDetail.textContent = detail;
+    const conflict = kind === "conflict";
+    elements.retrySaveButton?.classList.toggle("is-hidden", conflict);
+    elements.reviewConflictButton?.classList.toggle("is-hidden", !conflict);
+    elements.bannerOverwriteButton?.classList.toggle("is-hidden", !conflict);
     if (elements.saveFailureBanner) elements.saveFailureBanner.classList.remove("is-hidden");
   }
 
   function hideSaveFailureBanner() {
     if (elements.saveFailureBanner) elements.saveFailureBanner.classList.add("is-hidden");
     if (elements.saveFailureBannerDetail) elements.saveFailureBannerDetail.textContent = "";
+    elements.retrySaveButton?.classList.remove("is-hidden");
+    elements.reviewConflictButton?.classList.add("is-hidden");
+    elements.bannerOverwriteButton?.classList.add("is-hidden");
   }
 
   function showRateLimitTimer(seconds) {
@@ -5419,12 +5881,17 @@ body.dark-mode .modal::backdrop {
 
   window.addEventListener("online", () => {
     updateOfflineBanner();
-    if (getOfflineQueueCount() === 0) {
+    if (conflictState) return;
+    if (getOfflineQueueCount() === 0 && !unsavedLocalChanges) {
       setSaveStatus("saved", "Saved", "Back online.");
     }
     flushOfflineQueue();
   });
   window.addEventListener("offline", () => {
+    if (conflictState) {
+      updateOfflineBanner();
+      return;
+    }
     const count = getOfflineQueueCount();
     setSaveStatus("offline", "Offline", count ? `${count} change${count === 1 ? "" : "s"} queued.` : "Changes will sync when reconnected.");
     updateOfflineBanner();

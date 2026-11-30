@@ -474,6 +474,12 @@ flowchart TD
 - Make sure you clicked "Save item" after editing
 - Check if the item has infinite stock enabled
 
+**"Another session saved newer data" / save conflict**
+- Your local changes are kept; nothing is discarded automatically
+- Review the difference summary, then choose **Use server version** or **Overwrite server**
+- Use **Keep working** to dismiss the choice and decide later; **Review conflict** reopens it
+- Unresolved changes survive a page refresh until you choose
+
 **SumUp payment not confirming**
 - Open **Money → Pending payments** and confirm the sale manually
 - Make sure the SumUp transaction in your SumUp app matches the sale amount
