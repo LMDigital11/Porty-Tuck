@@ -8588,7 +8588,9 @@ body.dark-mode .modal::backdrop {
       button.classList.toggle("is-active", button.dataset.subtab === subtab);
     });
     document.querySelectorAll(".sub-panel[data-subpanel]").forEach((panel) => {
-      panel.classList.toggle("is-hidden", panel.dataset.subpanel !== subtab);
+      const isActive = panel.dataset.subpanel === subtab;
+      panel.classList.toggle("is-active", isActive);
+      panel.classList.toggle("is-hidden", !isActive);
     });
     if (subtab === "reorder") {
       renderReorderSuggestions();
