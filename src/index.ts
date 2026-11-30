@@ -1,5 +1,7 @@
 // @ts-ignore - Import HTML as text
 import html from "../index.html" with { type: "text" };
+// @ts-ignore - Import service worker as text
+import serviceWorker from "../sw.js" with { type: "text" };
 
 interface StoreDocument {
   version: number;
@@ -1542,6 +1544,19 @@ export default {
         data_preview: r.data?.slice(0, 200) ?? "",
       }));
       return jsonResponse({ rows });
+    }
+
+    // ── Service worker ──
+    if (request.method === "GET" && url.pathname === "/sw.js") {
+      const resp = new Response(serviceWorker, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=0, must-revalidate",
+          "Service-Worker-Allowed": "/",
+        },
+      });
+      return withSecurityHeaders(resp);
     }
 
     // ── Health check ──

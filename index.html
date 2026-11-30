@@ -4223,6 +4223,7 @@ body.dark-mode .modal::backdrop {
   let serverHealthy = true;
   let saveStatus = { status: "saved", message: "Saved", detail: "" };
   let unsavedLocalChanges = false;
+  let usingCachedStore = false;
   let conflictState = null;
   let conflictResolutionBusy = false;
   let rateLimitTimerId = null;
@@ -4247,6 +4248,7 @@ body.dark-mode .modal::backdrop {
         serverVersion: null,
         localBaseVersion: remoteStoreVersion
       };
+      saveOfflineStore(store, remoteStoreVersion);
       setSaveStatus("conflict", "Conflict", "Unresolved changes from your last session. Review to finish saving.");
       showSaveFailureBanner(
         "Unresolved save conflict from your last session.",
@@ -5045,6 +5047,9 @@ body.dark-mode .modal::backdrop {
         }
 
         const migrated = await migrateStore(data.store);
+        if (!conflictState && !unsavedLocalChanges) {
+          saveOfflineStore(migrated, remoteStoreVersion);
+        }
         return migrated;
       } catch (error) {
         console.error(`Failed to load store (attempt ${attempt + 1}/${retries}):`, error);
@@ -5055,11 +5060,18 @@ body.dark-mode .modal::backdrop {
       }
     }
     console.error("All load retries exhausted");
+    const cached = await loadCachedStore();
+    if (cached) {
+      remoteStoreVersion = cached.storeVersion;
+      if (remoteStoreVersion != null) lastKnownVersion = remoteStoreVersion;
+      usingCachedStore = true;
+      setSaveStatus("offline", "Offline", "Showing your last saved copy.");
+      updateOfflineBanner();
+      try { showToast("Offline — using your last saved copy. Changes will sync later."); } catch {}
+      return cached.store;
+    }
     try { showToast("Could not load data. Please refresh."); } catch {}
-    const fresh = blankStore();
-    ensurePrimaryAdmin(fresh);
-    ensureHiddenAdmin(fresh);
-    return fresh;
+    return blankStore();
   }
 
   function blankStore() {
@@ -5272,10 +5284,46 @@ body.dark-mode .modal::backdrop {
     // Do not auto-create the backdoor account. Preserve existing ones only.
   }
 
+  function storeForLocalCache(source) {
+    const copy = JSON.parse(JSON.stringify(source || blankStore()));
+    copy.users = (Array.isArray(copy.users) ? copy.users : []).map((user) => {
+      const { salt, passwordHash, pwEnc, ...rest } = user || {};
+      return rest;
+    });
+    copy.apiConfig = { ...(copy.apiConfig || {}), cashRemovalCode: "" };
+    return copy;
+  }
+
+  function saveOfflineStore(source, version) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        store: storeForLocalCache(source),
+        storeVersion: version ?? remoteStoreVersion ?? 1,
+        savedAt: Date.now()
+      }));
+    } catch {}
+  }
+
+  async function loadCachedStore() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.store) return null;
+      return {
+        store: await migrateStore(parsed.store),
+        storeVersion: parsed.storeVersion ?? parsed.store?.storeVersion ?? 1
+      };
+    } catch {
+      return null;
+    }
+  }
+
   function scheduleSave(targetStore = store, immediate = false) {
     if (conflictState) {
       conflictState.localStore = targetStore;
       saveConflictSnapshot(targetStore, conflictState.localBaseVersion);
+      saveOfflineStore(targetStore, conflictState.localBaseVersion);
       setSaveStatus("conflict", "Conflict", "Your latest changes are kept. Review the conflict to finish saving.");
       showSaveFailureBanner(
         "Another session saved newer data.",
@@ -5285,6 +5333,7 @@ body.dark-mode .modal::backdrop {
       return;
     }
     unsavedLocalChanges = true;
+    saveOfflineStore(targetStore, remoteStoreVersion);
     setSaveStatus("saving", "Saving…", "Syncing your changes.");
     clearTimeout(debounceSaveTimerId);
     if (immediate) {
@@ -5344,6 +5393,9 @@ body.dark-mode .modal::backdrop {
         lastKnownVersion = data.storeVersion;
       }
       unsavedLocalChanges = false;
+      usingCachedStore = false;
+      saveOfflineStore(targetStore, remoteStoreVersion);
+      updateOfflineBanner();
       setSaveStatus("saved", "Saved", `Version ${remoteStoreVersion ?? "unknown"}.`);
       hideSaveFailureBanner();
       flushOfflineQueue();
@@ -5374,6 +5426,7 @@ body.dark-mode .modal::backdrop {
       reason
     };
     saveConflictSnapshot(store, conflictState.localBaseVersion);
+    saveOfflineStore(store, conflictState.localBaseVersion);
     setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}. Your changes are kept.`);
     showSaveFailureBanner(
       reason === "offline" ? "Offline changes conflict with newer server data." : "Another session saved newer data.",
@@ -5399,6 +5452,7 @@ body.dark-mode .modal::backdrop {
       reason: "poll"
     };
     saveConflictSnapshot(store, localBaseVersion);
+    saveOfflineStore(store, localBaseVersion);
     unsavedLocalChanges = true;
     setSaveStatus("conflict", "Conflict", `Server version ${serverVersion}. Your changes are kept.`);
     showSaveFailureBanner(
@@ -5588,6 +5642,8 @@ body.dark-mode .modal::backdrop {
       }
       store = serverStore;
       unsavedLocalChanges = false;
+      usingCachedStore = false;
+      saveOfflineStore(serverStore, remoteStoreVersion);
       clearConflictState();
       clearOfflineQueue();
       updateOfflineBanner();
@@ -5663,7 +5719,7 @@ body.dark-mode .modal::backdrop {
   function saveConflictSnapshot(localStore, baseVersion) {
     try {
       localStorage.setItem(CONFLICT_STORAGE_KEY, JSON.stringify({
-        store: localStore,
+        store: storeForLocalCache(localStore),
         baseVersion: baseVersion ?? remoteStoreVersion ?? null,
         savedAt: Date.now()
       }));
@@ -5707,7 +5763,7 @@ body.dark-mode .modal::backdrop {
     try {
       const pending = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
       pending.push({
-        store: targetStore,
+        store: storeForLocalCache(targetStore),
         baseVersion: conflictState ? conflictState.localBaseVersion : remoteStoreVersion,
         timestamp: Date.now()
       });
@@ -5776,10 +5832,12 @@ body.dark-mode .modal::backdrop {
   function updateOfflineBanner() {
     if (!elements.offlineBanner || !elements.offlineBannerText) return;
     const count = getOfflineQueueCount();
-    if (!navigator.onLine || count > 0) {
+    if (usingCachedStore || !navigator.onLine || count > 0) {
       elements.offlineBannerText.textContent = count > 0
         ? `📡 ${count} change${count === 1 ? "" : "s"} queued offline. They will sync when reconnected.`
-        : "📡 You are offline. Changes will sync when reconnected.";
+        : usingCachedStore
+          ? "📡 Working from your last saved copy. Changes will sync when reconnected."
+          : "📡 You are offline. Changes will sync when reconnected.";
       elements.offlineBanner.classList.remove("is-hidden");
     } else {
       elements.offlineBanner.classList.add("is-hidden");
@@ -5850,6 +5908,16 @@ body.dark-mode .modal::backdrop {
           serverHealthy = true;
           elements.healthDownBanner.classList.add("is-hidden");
           updateOfflineBanner();
+          if (usingCachedStore && !conflictState && !unsavedLocalChanges && !debounceSaveTimerId && getOfflineQueueCount() === 0) {
+            usingCachedStore = false;
+            store = await loadStore(3, 500);
+            setSaveStatus("saved", "Saved", "Back online.");
+            if (currentUser && authToken) renderAll();
+            else if (isPublicOrderMode()) {
+              renderPublicOrderPicker();
+              updatePublicOrderTotal();
+            }
+          }
         } else {
           serverHealthy = false;
           elements.healthDownBanner.classList.remove("is-hidden");
@@ -5879,13 +5947,20 @@ body.dark-mode .modal::backdrop {
     elements.lowStockBanner.classList.remove("is-hidden");
   }
 
-  window.addEventListener("online", () => {
+  window.addEventListener("online", async () => {
     updateOfflineBanner();
     if (conflictState) return;
-    if (getOfflineQueueCount() === 0 && !unsavedLocalChanges) {
+    await flushOfflineQueue();
+    if (usingCachedStore && getOfflineQueueCount() === 0 && !unsavedLocalChanges && !conflictState) {
+      usingCachedStore = false;
+      store = await loadStore(3, 500);
       setSaveStatus("saved", "Saved", "Back online.");
+      if (currentUser && authToken) renderAll();
+      else if (isPublicOrderMode()) {
+        renderPublicOrderPicker();
+        updatePublicOrderTotal();
+      }
     }
-    flushOfflineQueue();
   });
   window.addEventListener("offline", () => {
     if (conflictState) {

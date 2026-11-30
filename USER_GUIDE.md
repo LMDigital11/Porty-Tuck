@@ -474,6 +474,11 @@ flowchart TD
 - Make sure you clicked "Save item" after editing
 - Check if the item has infinite stock enabled
 
+**Working offline**
+- The app shell and your last saved copy are cached in this browser
+- Changes made offline are queued and sync when the connection returns
+- Live API responses are never cached, so some actions still need the server
+
 **"Another session saved newer data" / save conflict**
 - Your local changes are kept; nothing is discarded automatically
 - Review the difference summary, then choose **Use server version** or **Overwrite server**
