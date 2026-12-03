@@ -3611,6 +3611,7 @@ body.dark-mode .modal::backdrop {
                   <th>Action</th>
                   <th>Item</th>
                   <th>Qty</th>
+                  <th>Reason / Notes</th>
                 </tr>
               </thead>
               <tbody id="stockLogBody"></tbody>
@@ -4160,6 +4161,41 @@ body.dark-mode .modal::backdrop {
     </form>
   </dialog>
 
+  <dialog id="stockAdjustDialog" class="modal">
+    <form id="stockAdjustForm" method="dialog">
+      <h3 id="stockAdjustTitle">Adjust Stock</h3>
+      <p id="stockAdjustMeta">Enter the adjustment quantity and reason.</p>
+      <div class="form-readout" style="margin-bottom:4px;">
+        <span>Current stock</span>
+        <strong id="stockAdjustCurrent">0</strong>
+      </div>
+      <label>
+        Adjustment (positive to add, negative to remove)
+        <input id="stockAdjustQtyInput" type="number" step="1" placeholder="e.g. -5" autocomplete="off" required>
+      </label>
+      <label>
+        Reason
+        <select id="stockAdjustReasonSelect">
+          <option value="waste">Waste / Damaged</option>
+          <option value="theft">Theft / Loss</option>
+          <option value="count_correction">Count correction</option>
+          <option value="expired">Expired</option>
+          <option value="sample">Sample / Demo</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label>
+        Notes (optional)
+        <input id="stockAdjustNotesInput" type="text" placeholder="e.g. Crushed box, broken seal" autocomplete="off">
+      </label>
+      <div id="stockAdjustAlert" class="alert-card is-hidden" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button type="button" class="secondary-button" id="cancelStockAdjustButton">Cancel</button>
+        <button type="submit" class="primary-button">Apply adjustment</button>
+      </div>
+    </form>
+  </dialog>
+
   <script>
 (() => {
   const STORAGE_KEY = "tuck-shop-manager-v1";
@@ -4631,6 +4667,16 @@ body.dark-mode .modal::backdrop {
     elements.usersTableBody = document.querySelector("#usersTableBody");
     elements.salesLogBody = document.querySelector("#salesLogBody");
     elements.stockLogBody = document.querySelector("#stockLogBody");
+    elements.stockAdjustDialog = document.querySelector("#stockAdjustDialog");
+    elements.stockAdjustForm = document.querySelector("#stockAdjustForm");
+    elements.stockAdjustTitle = document.querySelector("#stockAdjustTitle");
+    elements.stockAdjustMeta = document.querySelector("#stockAdjustMeta");
+    elements.stockAdjustCurrent = document.querySelector("#stockAdjustCurrent");
+    elements.stockAdjustQtyInput = document.querySelector("#stockAdjustQtyInput");
+    elements.stockAdjustReasonSelect = document.querySelector("#stockAdjustReasonSelect");
+    elements.stockAdjustNotesInput = document.querySelector("#stockAdjustNotesInput");
+    elements.stockAdjustAlert = document.querySelector("#stockAdjustAlert");
+    elements.cancelStockAdjustButton = document.querySelector("#cancelStockAdjustButton");
     elements.selfDestructButton = document.querySelector("#selfDestructButton");
     elements.resetDialog = document.querySelector("#resetDialog");
     elements.resetForm = document.querySelector("#resetForm");
@@ -4905,6 +4951,8 @@ body.dark-mode .modal::backdrop {
     elements.cashReconcileFloatInput.addEventListener("input", updateCashReconcileDifference);
     elements.cashReconcileActualInput.addEventListener("input", updateCashReconcileDifference);
     elements.toggleCashDrawerHistoryButton.addEventListener("click", toggleCashDrawerHistory);
+    elements.cancelStockAdjustButton.addEventListener("click", () => closeModal(elements.stockAdjustDialog));
+    elements.stockAdjustForm.addEventListener("submit", handleStockAdjustSubmit);
     const addDealBtn = document.getElementById("addDealButton");
     if (addDealBtn) addDealBtn.addEventListener("click", () => openDealDialog());
     const dealsList = document.getElementById("dealsList");
@@ -8635,6 +8683,7 @@ body.dark-mode .modal::backdrop {
           <td>
             <div class="actions-row">
               ${isInfiniteStock(item) ? "" : `<button type="button" class="icon-button" data-action="add" data-id="${item.id}" title="Add stock">+ Stock</button>`}
+              ${isInfiniteStock(item) ? "" : `<button type="button" class="icon-button" data-action="adjust" data-id="${item.id}" title="Adjust/Waste">Adjust</button>`}
               <button type="button" class="icon-button" data-action="edit" data-id="${item.id}" title="Edit item">Edit</button>
             </div>
           </td>
@@ -8773,6 +8822,10 @@ body.dark-mode .modal::backdrop {
       elements.sellForm.querySelector("button[type='submit']").textContent = "Add stock";
       openModal(elements.sellDialog);
     }
+
+    if (button.dataset.action === "adjust") {
+      openStockAdjustDialog(item);
+    }
   }
 
   function handleReorderAction(event) {
@@ -8794,6 +8847,60 @@ body.dark-mode .modal::backdrop {
     renderStockTable();
     renderSellGrid();
     renderSummary();
+  }
+
+  function openStockAdjustDialog(item) {
+    elements.stockAdjustTitle.textContent = `Adjust Stock: ${item.name}`;
+    elements.stockAdjustMeta.textContent = `Enter the adjustment quantity and reason.`;
+    elements.stockAdjustCurrent.textContent = isInfiniteStock(item) ? "∞ (infinite)" : item.quantity;
+    elements.stockAdjustQtyInput.value = "";
+    elements.stockAdjustReasonSelect.value = "waste";
+    elements.stockAdjustNotesInput.value = "";
+    elements.stockAdjustAlert.classList.add("is-hidden");
+    elements.stockAdjustAlert.textContent = "";
+    elements.stockAdjustDialog.dataset.itemId = item.id;
+    openModal(elements.stockAdjustDialog);
+    setTimeout(() => elements.stockAdjustQtyInput.focus(), 0);
+  }
+
+  function handleStockAdjustSubmit(event) {
+    event.preventDefault();
+    const itemId = elements.stockAdjustDialog.dataset.itemId;
+    const item = findItem(itemId);
+    if (!item) {
+      showToast("Item not found.");
+      closeModal(elements.stockAdjustDialog);
+      return;
+    }
+    if (isInfiniteStock(item)) {
+      elements.stockAdjustAlert.textContent = "Cannot adjust infinite stock items.";
+      elements.stockAdjustAlert.classList.remove("is-hidden");
+      return;
+    }
+    const qty = parseInt(elements.stockAdjustQtyInput.value, 10);
+    if (isNaN(qty)) {
+      elements.stockAdjustAlert.textContent = "Enter a valid adjustment quantity.";
+      elements.stockAdjustAlert.classList.remove("is-hidden");
+      return;
+    }
+    const reason = elements.stockAdjustReasonSelect.value;
+    const notes = elements.stockAdjustNotesInput.value.trim();
+    const newQty = Math.max(0, (item.quantity || 0) + qty);
+    item.quantity = newQty;
+    item.updatedAt = new Date().toISOString();
+    logStockEvent({
+      item,
+      action: qty >= 0 ? "Adjusted (+)" : "Adjusted (-)",
+      quantity: qty,
+      reason: reason + (notes ? ` — ${notes}` : "")
+    });
+    scheduleSave();
+    showToast(`Stock adjusted: ${item.name} ${qty >= 0 ? "+" : ""}${qty} (${reason}). New qty: ${newQty}`);
+    closeModal(elements.stockAdjustDialog);
+    renderStockTable();
+    renderSellGrid();
+    renderSummary();
+    renderStockLog();
   }
 
   function populateItemForm(item) {
@@ -11033,19 +11140,23 @@ body.dark-mode .modal::backdrop {
 
   function renderStockLog() {
     if (!store.stockEvents.length) {
-      elements.stockLogBody.innerHTML = `<tr><td colspan="5" class="empty-state">No stock activity yet.</td></tr>`;
+      elements.stockLogBody.innerHTML = `<tr><td colspan="6" class="empty-state">No stock activity yet.</td></tr>`;
       return;
     }
 
-    elements.stockLogBody.innerHTML = store.stockEvents.slice(0, 100).map((event) => `
-      <tr>
-        <td>${formatDate(event.createdAt)}</td>
-        <td>${escapeHtml(event.userName)}</td>
-        <td>${escapeHtml(event.action)}</td>
-        <td>${escapeHtml(event.itemName)}</td>
-        <td>${formatQuantity(event.quantity)}</td>
-      </tr>
-    `).join("");
+    elements.stockLogBody.innerHTML = store.stockEvents.slice(0, 100).map((event) => {
+      const reasonHtml = event.reason ? `<span class="note-tooltip" title="${escapeHtml(event.reason)}">${escapeHtml(event.reason)}</span>` : "";
+      return `
+        <tr>
+          <td>${formatDate(event.createdAt)}</td>
+          <td>${escapeHtml(event.userName)}</td>
+          <td>${escapeHtml(event.action)}</td>
+          <td>${escapeHtml(event.itemName)}</td>
+          <td>${formatQuantity(event.quantity)}</td>
+          <td>${reasonHtml}</td>
+        </tr>
+      `;
+    }).join("");
   }
 
   function renderUserEvents() {
@@ -11141,13 +11252,14 @@ body.dark-mode .modal::backdrop {
     reader.readAsText(file);
   }
 
-  function logStockEvent({ item, action, quantity }) {
+  function logStockEvent({ item, action, quantity, reason }) {
     store.stockEvents.unshift({
       id: uid("stock"),
       itemId: item.id,
       itemName: item.name,
       action,
       quantity,
+      reason,
       userId: currentUser.id,
       userName: currentUser.displayName,
       createdAt: new Date().toISOString()
