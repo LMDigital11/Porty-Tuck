@@ -2559,6 +2559,7 @@ body.dark-mode .modal::backdrop {
   </div>
   <div id="offlineBanner" class="status-banner banner-offline is-hidden" role="alert">
     <span id="offlineBannerText">📡 You are offline. Changes will sync when reconnected.</span>
+    <button type="button" id="offlineBannerViewQueue" class="secondary-button" style="margin-left:8px;">View queue</button>
   </div>
   <div id="healthDownBanner" class="status-banner banner-health-down is-hidden" role="alert">
     <span>⚠ Server unreachable. Some features may not work.</span>
@@ -3371,6 +3372,7 @@ body.dark-mode .modal::backdrop {
               <span>Save Status</span>
               <strong id="adminSaveStatus">Saved</strong>
               <small id="adminSaveStatusDetail" style="color:var(--muted);font-size:0.8em;"></small>
+              <button type="button" id="adminViewOfflineQueue" class="icon-button" style="margin-left:8px; vertical-align:middle;" title="View offline queue">↻</button>
             </article>
             <article class="admin-card">
               <span>Profit</span>
@@ -4222,6 +4224,19 @@ body.dark-mode .modal::backdrop {
     </form>
   </dialog>
 
+  <dialog id="offlineQueueDialog" class="modal">
+    <form id="offlineQueueForm" method="dialog">
+      <h3>Offline Change Queue</h3>
+      <p id="offlineQueueCountText">No queued changes.</p>
+      <div id="offlineQueueList" style="max-height:300px; overflow:auto; margin:12px 0;"></div>
+      <div class="modal-actions">
+        <button type="button" class="secondary-button" id="offlineQueueClearButton">Clear queue</button>
+        <button type="button" class="primary-button" id="offlineQueueSyncButton">Sync now</button>
+        <button type="button" class="secondary-button" id="offlineQueueCloseButton">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <script>
 (() => {
   const STORAGE_KEY = "tuck-shop-manager-v1";
@@ -4703,6 +4718,13 @@ body.dark-mode .modal::backdrop {
     elements.stockAdjustNotesInput = document.querySelector("#stockAdjustNotesInput");
     elements.stockAdjustAlert = document.querySelector("#stockAdjustAlert");
     elements.cancelStockAdjustButton = document.querySelector("#cancelStockAdjustButton");
+    elements.offlineQueueDialog = document.querySelector("#offlineQueueDialog");
+    elements.offlineQueueForm = document.querySelector("#offlineQueueForm");
+    elements.offlineQueueCountText = document.querySelector("#offlineQueueCountText");
+    elements.offlineQueueList = document.querySelector("#offlineQueueList");
+    elements.offlineQueueClearButton = document.querySelector("#offlineQueueClearButton");
+    elements.offlineQueueSyncButton = document.querySelector("#offlineQueueSyncButton");
+    elements.offlineQueueCloseButton = document.querySelector("#offlineQueueCloseButton");
     elements.selfDestructButton = document.querySelector("#selfDestructButton");
     elements.resetDialog = document.querySelector("#resetDialog");
     elements.resetForm = document.querySelector("#resetForm");
@@ -4984,6 +5006,11 @@ body.dark-mode .modal::backdrop {
     elements.toggleCashDrawerHistoryButton.addEventListener("click", toggleCashDrawerHistory);
     elements.cancelStockAdjustButton.addEventListener("click", () => closeModal(elements.stockAdjustDialog));
     elements.stockAdjustForm.addEventListener("submit", handleStockAdjustSubmit);
+    elements.offlineQueueCloseButton.addEventListener("click", () => closeModal(elements.offlineQueueDialog));
+    elements.offlineQueueClearButton.addEventListener("click", handleOfflineQueueClear);
+    elements.offlineQueueSyncButton.addEventListener("click", handleOfflineQueueSync);
+    elements.offlineBannerViewQueue.addEventListener("click", openOfflineQueueDialog);
+    elements.adminViewOfflineQueue.addEventListener("click", openOfflineQueueDialog);
     const addDealBtn = document.getElementById("addDealButton");
     if (addDealBtn) addDealBtn.addEventListener("click", () => openDealDialog());
     const dealsList = document.getElementById("dealsList");
@@ -6071,6 +6098,39 @@ body.dark-mode .modal::backdrop {
     } else {
       elements.offlineBanner.classList.add("is-hidden");
     }
+  }
+
+  function openOfflineQueueDialog() {
+    const pending = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
+    if (!Array.isArray(pending) || !pending.length) {
+      elements.offlineQueueCountText.textContent = "No queued changes.";
+      elements.offlineQueueList.innerHTML = "";
+    } else {
+      elements.offlineQueueCountText.textContent = `${pending.length} change${pending.length === 1 ? "" : "s"} queued (oldest first):`;
+      elements.offlineQueueList.innerHTML = pending.map((entry, idx) => {
+        const date = new Date(entry.timestamp).toLocaleString();
+        const version = entry.baseVersion != null ? `v${entry.baseVersion}` : "no version";
+        return `<div style="padding:8px; border-bottom:1px solid var(--line); font-size:0.85rem;">
+          <div><strong>#${idx + 1}</strong> — ${date} — base ${version}</div>
+        </div>`;
+      }).join("");
+    }
+    openModal(elements.offlineQueueDialog);
+  }
+
+  function handleOfflineQueueClear() {
+    if (!window.confirm("Clear all queued offline changes? This cannot be undone.")) return;
+    clearOfflineQueue();
+    updateOfflineBanner();
+    elements.offlineQueueCountText.textContent = "No queued changes.";
+    elements.offlineQueueList.innerHTML = "";
+    showToast("Offline queue cleared.");
+  }
+
+  async function handleOfflineQueueSync() {
+    closeModal(elements.offlineQueueDialog);
+    await flushOfflineQueue();
+    showToast("Sync attempted — check banner for status.");
   }
 
   function showSaveFailureBanner(message, detail = "", kind = "error") {
