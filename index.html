@@ -3630,6 +3630,32 @@ body.dark-mode .modal::backdrop {
               <input id="userEventsSearch" type="search" placeholder="Filter by name, action...">
             </label>
           </div>
+          <div class="filter-row" style="margin-top:8px; display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end;">
+            <label style="display:flex; flex-direction:column; gap:4px;">
+              <span style="font-size:0.8rem; color:var(--muted);">From</span>
+              <input id="userEventsFrom" type="date" style="width:140px;">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:4px;">
+              <span style="font-size:0.8rem; color:var(--muted);">To</span>
+              <input id="userEventsTo" type="date" style="width:140px;">
+            </label>
+            <label style="display:flex; flex-direction:column; gap:4px;">
+              <span style="font-size:0.8rem; color:var(--muted);">User</span>
+              <select id="userEventsUserFilter" style="width:180px;">
+                <option value="">All users</option>
+              </select>
+            </label>
+            <label style="display:flex; flex-direction:column; gap:4px;">
+              <span style="font-size:0.8rem; color:var(--muted);">Action</span>
+              <select id="userEventsActionFilter" style="width:180px;">
+                <option value="">All actions</option>
+              </select>
+            </label>
+            <label style="display:flex; flex-direction:column; gap:4px;">
+              <span style="font-size:0.8rem; color:var(--muted);">IP</span>
+              <input id="userEventsIpFilter" type="text" placeholder="Filter IP..." style="width:140px;">
+            </label>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -4758,6 +4784,11 @@ body.dark-mode .modal::backdrop {
     elements.maintenanceLoginPassword = document.querySelector("#maintenanceLoginPassword");
     elements.salesLogSearch = document.querySelector("#salesLogSearch");
     elements.userEventsSearch = document.querySelector("#userEventsSearch");
+    elements.userEventsFrom = document.querySelector("#userEventsFrom");
+    elements.userEventsTo = document.querySelector("#userEventsTo");
+    elements.userEventsUserFilter = document.querySelector("#userEventsUserFilter");
+    elements.userEventsActionFilter = document.querySelector("#userEventsActionFilter");
+    elements.userEventsIpFilter = document.querySelector("#userEventsIpFilter");
     elements.itemBarcode = document.querySelector("#itemBarcode");
     elements.barcodeScanDialog = document.querySelector("#barcodeScanDialog");
     elements.barcodeStockDialog = document.querySelector("#barcodeStockDialog");
@@ -5069,6 +5100,11 @@ body.dark-mode .modal::backdrop {
     elements.salesLogSearch.addEventListener("input", renderSalesLog);
     elements.salesLogBody.addEventListener("click", handleSalesLogAction);
     elements.userEventsSearch.addEventListener("input", renderUserEvents);
+    elements.userEventsFrom.addEventListener("change", renderUserEvents);
+    elements.userEventsTo.addEventListener("change", renderUserEvents);
+    elements.userEventsUserFilter.addEventListener("change", renderUserEvents);
+    elements.userEventsActionFilter.addEventListener("change", renderUserEvents);
+    elements.userEventsIpFilter.addEventListener("input", renderUserEvents);
 
     document.getElementById("scanItemBarcodeButton")?.addEventListener("click", handleScanItemBarcode);
     document.getElementById("scanToAddStockButton")?.addEventListener("click", handleScanToAddStock);
@@ -11163,15 +11199,61 @@ body.dark-mode .modal::backdrop {
     if (!elements.userEventsLogBody) return;
     const events = store.userEvents || [];
     const query = elements.userEventsSearch ? elements.userEventsSearch.value.trim().toLowerCase() : "";
-    let filtered = events;
-    if (query) {
-      filtered = events.filter((e) => {
-        return `${e.userName} ${e.action} ${e.details}`.toLowerCase().includes(query);
+    const from = elements.userEventsFrom ? elements.userEventsFrom.value : "";
+    const to = elements.userEventsTo ? elements.userEventsTo.value : "";
+    const userFilter = elements.userEventsUserFilter ? elements.userEventsUserFilter.value : "";
+    const actionFilter = elements.userEventsActionFilter ? elements.userEventsActionFilter.value : "";
+    const ipFilter = elements.userEventsIpFilter ? elements.userEventsIpFilter.value.trim().toLowerCase() : "";
+
+    // Populate user filter dropdown
+    if (elements.userEventsUserFilter && elements.userEventsUserFilter.options.length <= 1) {
+      const users = [...new Set(events.map((e) => e.userName).filter(Boolean))].sort();
+      users.forEach((u) => {
+        const opt = document.createElement("option");
+        opt.value = u;
+        opt.textContent = u;
+        elements.userEventsUserFilter.appendChild(opt);
       });
     }
 
+    // Populate action filter dropdown
+    if (elements.userEventsActionFilter && elements.userEventsActionFilter.options.length <= 1) {
+      const actions = [...new Set(events.map((e) => e.action).filter(Boolean))].sort();
+      actions.forEach((a) => {
+        const opt = document.createElement("option");
+        opt.value = a;
+        opt.textContent = a;
+        elements.userEventsActionFilter.appendChild(opt);
+      });
+    }
+
+    let filtered = events;
+    if (query) {
+      filtered = filtered.filter((e) => {
+        return `${e.userName} ${e.action} ${e.details}`.toLowerCase().includes(query);
+      });
+    }
+    if (from) {
+      filtered = filtered.filter((e) => e.createdAt >= from);
+    }
+    if (to) {
+      const toEnd = new Date(to);
+      toEnd.setDate(toEnd.getDate() + 1);
+      filtered = filtered.filter((e) => e.createdAt < toEnd.toISOString());
+    }
+    if (userFilter) {
+      filtered = filtered.filter((e) => e.userName === userFilter);
+    }
+    if (actionFilter) {
+      filtered = filtered.filter((e) => e.action === actionFilter);
+    }
+    if (ipFilter) {
+      filtered = filtered.filter((e) => (e.ip || "").toLowerCase().includes(ipFilter));
+    }
+
     if (!filtered.length) {
-      elements.userEventsLogBody.innerHTML = `<tr><td colspan="5" class="empty-state">${query ? "No activity matches that search." : "No activity logged yet."}</td></tr>`;
+      const hasFilters = query || from || to || userFilter || actionFilter || ipFilter;
+      elements.userEventsLogBody.innerHTML = `<tr><td colspan="5" class="empty-state">${hasFilters ? "No activity matches those filters." : "No activity logged yet."}</td></tr>`;
       return;
     }
 
