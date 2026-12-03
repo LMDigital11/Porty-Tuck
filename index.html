@@ -3307,6 +3307,12 @@ body.dark-mode .modal::backdrop {
               To
               <input id="reportEndDate" type="date">
             </label>
+            <label>
+              Event
+              <select id="reportEvent">
+                <option value="">All events</option>
+              </select>
+            </label>
             <button type="button" id="filterReportButton" class="primary-button">Filter</button>
           </div>
           <div id="reportSummary" class="admin-grid" style="margin-bottom:12px;">
@@ -3370,15 +3376,6 @@ body.dark-mode .modal::backdrop {
               <table>
                 <thead><tr><th>Item</th><th>Qty Sold</th><th>Revenue</th><th>Profit</th></tr></thead>
                 <tbody id="reportTopItemsBody"></tbody>
-              </table>
-            </div>
-          </section>
-          <section class="panel-block">
-            <h4>By Event</h4>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Event</th><th>Sales</th><th>Units</th><th>Revenue</th><th>Profit</th></tr></thead>
-                <tbody id="reportByEventBody"></tbody>
               </table>
             </div>
           </section>
@@ -5000,6 +4997,7 @@ body.dark-mode .modal::backdrop {
     elements.barcodeStockForm?.addEventListener("submit", handleBarcodeStockSubmit);
     document.getElementById("cancelBarcodeStockButton")?.addEventListener("click", () => closeModal(elements.barcodeStockDialog));
     document.getElementById("filterReportButton")?.addEventListener("click", renderReports);
+    document.getElementById("reportEvent")?.addEventListener("change", renderReports);
     document.getElementById("exportReportCsvButton")?.addEventListener("click", exportReportCsv);
 
     document.getElementById("purgeLogButton")?.addEventListener("click", openPurgeLogCodeDialog);
@@ -7536,18 +7534,20 @@ body.dark-mode .modal::backdrop {
   function getReportSales() {
     const startDate = document.getElementById("reportStartDate").value;
     const endDate = document.getElementById("reportEndDate").value;
+    const eventId = document.getElementById("reportEvent")?.value;
     return store.sales.filter((sale) => {
       if (!sale || sale.paymentStatus === "pending") return false;
       const d = sale.createdAt;
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate + "T23:59:59") return false;
+      if (eventId && sale.eventId !== eventId) return false;
       return true;
     });
   }
 
   function reportEmptyMessage() {
     const hasFilter = Boolean(
-      document.getElementById("reportStartDate")?.value || document.getElementById("reportEndDate")?.value
+      document.getElementById("reportStartDate")?.value || document.getElementById("reportEndDate")?.value || document.getElementById("reportEvent")?.value
     );
     return hasFilter ? "No sales in the selected date range." : "No sales recorded yet.";
   }
@@ -7568,6 +7568,15 @@ body.dark-mode .modal::backdrop {
     document.getElementById("adminActiveDeals").textContent = String((store.deals || []).filter(d => d.active !== false).length);
     document.getElementById("adminStoreVersion").textContent = String(store.storeVersion || 1);
     updateSaveStatusCard();
+
+    // Populate event filter dropdown
+    const eventSelect = document.getElementById("reportEvent");
+    if (eventSelect) {
+      const currentEvent = eventSelect.value;
+      const events = store.events || [];
+      eventSelect.innerHTML = `<option value="">All events</option>` + events.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join("");
+      eventSelect.value = currentEvent;
+    }
 
     const byPerson = {};
     for (const sale of sales) {
@@ -7612,22 +7621,6 @@ body.dark-mode .modal::backdrop {
         `<tr><td>${escapeHtml(name)}</td><td>${data.qty}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
       ).join("")
       : `<tr><td colspan="4" class="empty-state">${reportEmptyMessage()}</td></tr>`;
-
-    const byEvent = {};
-    for (const sale of sales) {
-      const key = sale.eventName || "No event";
-      if (!byEvent[key]) byEvent[key] = { count: 0, units: 0, revenue: 0, profit: 0 };
-      byEvent[key].count++;
-      byEvent[key].units += Number(sale.quantity || 0);
-      byEvent[key].revenue += Number(sale.revenue || 0);
-      byEvent[key].profit += Number(sale.profit || 0);
-    }
-    const eventEntries = Object.entries(byEvent).sort((a, b) => b[1].revenue - a[1].revenue);
-    document.getElementById("reportByEventBody").innerHTML = eventEntries.length
-      ? eventEntries.map(([name, data]) =>
-        `<tr><td>${escapeHtml(name)}</td><td>${data.count}</td><td>${data.units}</td><td>${money.format(roundMoney(data.revenue))}</td><td>${money.format(roundMoney(data.profit))}</td></tr>`
-      ).join("")
-      : `<tr><td colspan="5" class="empty-state">${reportEmptyMessage()}</td></tr>`;
   }
 
   function exportReportCsv() {
