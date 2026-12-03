@@ -2505,6 +2505,41 @@ body.dark-mode .modal::backdrop {
 
 .dark-mode .panel-block,.dark-mode .summary-card,.dark-mode .admin-card{background:#1b1f1b;border-color:rgba(255,255,255,0.08)}
 .dark-mode .conflict-summary{background:rgba(255,255,255,0.05)}
+
+.note-tooltip {
+  position: relative;
+  cursor: help;
+  border-bottom: 1px dotted var(--muted);
+  max-width: 200px;
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.note-tooltip::after {
+  content: attr(title);
+  position: absolute;
+  left: 50%;
+  bottom: 125%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--surface);
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  font-size: 0.75rem;
+  white-space: normal;
+  max-width: 280px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  z-index: 10;
+  box-shadow: var(--shadow);
+}
+.note-tooltip:hover::after,
+.note-tooltip:focus::after {
+  opacity: 1;
+}
 </style>
   <!-- QR scanner loaded lazily when needed -->
   <script>
@@ -7143,11 +7178,16 @@ body.dark-mode .modal::backdrop {
       const last = recs[0];
       const diff = roundMoney(last.difference);
       const dateStr = formatDate(last.createdAt);
+      let lastText = `${dateStr} — `;
       if (diff === 0) {
-        elements.cashDrawerLastText.textContent = `${dateStr} — balanced (${last.countedBy})`;
+        lastText += `balanced (${last.countedBy})`;
       } else {
-        elements.cashDrawerLastText.textContent = `${dateStr} — ${money.format(diff)} ${diff > 0 ? "over" : "short"} (${last.countedBy})`;
+        lastText += `${money.format(diff)} ${diff > 0 ? "over" : "short"} (${last.countedBy})`;
       }
+      if (last.notes) {
+        lastText += ` — ${last.notes}`;
+      }
+      elements.cashDrawerLastText.textContent = lastText;
       elements.cashDrawerLastText.style.color = diff === 0 ? "" : "var(--coral)";
 
       elements.cashDrawerHistoryBody.innerHTML = recs.map((r) => {
@@ -7155,6 +7195,7 @@ body.dark-mode .modal::backdrop {
         const diffClass = d === 0 ? "" : ' style="color:var(--coral)"';
         const float = roundMoney(Number(r.float) || 0);
         const sales = roundMoney(r.sales !== undefined ? r.sales : Math.max(0, Number(r.actual) - float));
+        const notesHtml = r.notes ? `<span class="note-tooltip" title="${escapeHtml(r.notes)}">${escapeHtml(r.notes)}</span>` : "";
         return `<tr>
           <td>${escapeHtml(formatDate(r.createdAt))}</td>
           <td>${money.format(roundMoney(r.expected))}</td>
@@ -7163,7 +7204,7 @@ body.dark-mode .modal::backdrop {
           <td>${money.format(sales)}</td>
           <td${diffClass}>${money.format(d)}</td>
           <td>${escapeHtml(r.countedBy || "")}</td>
-          <td>${escapeHtml(r.notes || "")}</td>
+          <td>${notesHtml}</td>
         </tr>`;
       }).join("");
     } else {
